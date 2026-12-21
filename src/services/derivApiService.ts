@@ -1,20 +1,73 @@
 // Fetch environment variables with fallbacks
 // Note: In Vite, variables must be prefixed with VITE_ to be available on the client side.
-export const OAUTH_CLIENT_ID = import.meta.env.VITE_DERIV_CLIENT_ID || '32FjINZV8sXfdKQcVvnZf';
-const envAppId = import.meta.env.VITE_DERIV_APP_ID;
-export const NEW_APP_ID = (envAppId && /^\d+$/.test(envAppId)) ? envAppId : '1089';
-const AFFILIATE_ID = import.meta.env.VITE_DERIV_AFFILIATE_ID || import.meta.env.VITE_AFFILIATE_TOKEN || '32FjINZV8sXfdKQcVvnZf';
-export const OAUTH_SCOPE =
-  import.meta.env.VITE_DERIV_SCOPE ||
-  'trade account_manage';
-const SIDC = import.meta.env.VITE_DERIV_SIDC;
-const UTM_CAMPAIGN = import.meta.env.VITE_DERIV_UTM_CAMPAIGN;
+const envClientId = (import.meta.env.VITE_DERIV_CLIENT_ID || '').trim();
+const envAppId = (import.meta.env.VITE_DERIV_APP_ID || '').trim();
+
+// Per Deriv OAuth docs, Deriv-App-ID and OAuth client_id are the same application identifier.
+export const OAUTH_CLIENT_ID = envClientId || envAppId || '32FjINZV8sXfdKQcVvnZf';
+export const NEW_APP_ID = envAppId || envClientId || '1089';
+
+const PARTNER_PARAM_NAMES = ['t', 'affiliate_token', 'sidc', 'sidi', 'ca'] as const;
+type PartnerParamName = (typeof PARTNER_PARAM_NAMES)[number];
+
+const DEFAULT_REFERRAL_LINK = 'https://t.deriv.link?t=77WSLTRXT6ZZ';
+const ENV_REFERRAL_LINK = (import.meta.env.VITE_DERIV_REFERRAL_LINK || '').trim();
+const ENV_AFFILIATE_ID = (
+  import.meta.env.VITE_DERIV_AFFILIATE_ID ||
+  import.meta.env.VITE_AFFILIATE_TOKEN ||
+  ''
+).trim();
+const ENV_SIDC = (import.meta.env.VITE_DERIV_SIDC || '').trim();
+const ENV_UTM_CAMPAIGN = (
+  import.meta.env.VITE_DERIV_UTM_CAMPAIGN ||
+  import.meta.env.VITE_UTM_CAMPAIGN ||
+  ''
+).trim();
+const ENV_UTM_SOURCE = (import.meta.env.VITE_DERIV_UTM_SOURCE || '').trim();
+
+/**
+ * Extracts a single official Deriv partner attribution parameter from a referral link or env vars.
+ * Per Deriv OAuth docs, send only ONE of: t, affiliate_token, sidi, sidc, or ca.
+ */
+export const getPartnerAttribution = (): { param: PartnerParamName; value: string } => {
+  const linkCandidate = ENV_REFERRAL_LINK || (!ENV_AFFILIATE_ID && !ENV_SIDC ? DEFAULT_REFERRAL_LINK : '');
+
+  if (linkCandidate) {
+    try {
+      const parsed = new URL(linkCandidate);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        for (const name of PARTNER_PARAM_NAMES) {
+          const val = parsed.searchParams.get(name)?.trim();
+          if (val) {
+            return { param: name, value: val };
+          }
+        }
+      }
+    } catch {
+      // Fall through to explicit affiliate ID / SIDC env vars
+    }
+  }
+
+  if (ENV_AFFILIATE_ID) {
+    return { param: 't', value: ENV_AFFILIATE_ID };
+  }
+
+  if (ENV_SIDC) {
+    return { param: 'sidc', value: ENV_SIDC };
+  }
+
+  return { param: 't', value: '77WSLTRXT6ZZ' };
+};
+
+export const OAUTH_SCOPE = (
+  import.meta.env.VITE_DERIV_SCOPE || 'trade account_manage'
+).trim();
 
 /**
  * Dynamically determines the redirect URI based on current environment.
  */
 export const getRedirectUri = () => {
-  const configuredUri = import.meta.env.VITE_REDIRECT_URI;
+  const configuredUri = (import.meta.env.VITE_REDIRECT_URI || '').trim();
 
   if (configuredUri) {
     return configuredUri;
@@ -30,23 +83,56 @@ export const getRedirectUri = () => {
 const API_BASE_URL = 'https://api.derivws.com';
 
 // ============================================================================
-// Types
+// Types & Errors
 // ============================================================================
 export interface DerivTokenResponse {
   access_token: string;
-  refresh_token?: string;
   expires_in: number;
   token_type: string;
 }
 
+export class DerivApiError extends Error {
+  status?: number;
+  code?: string;
+
+  constructor(message: string, status?: number, code?: string) {
+    super(message);
+    this.name = 'DerivApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const parseRestError = async (response: Response, fallbackMessage: string): Promise<DerivApiError> => {
+  const data = await response.json().catch(() => ({}));
+  const firstErr = Array.isArray(data?.errors) ? data.errors[0] : undefined;
+  const message = firstErr?.message || data?.error || data?.message || `${fallbackMessage}: ${response.status}`;
+  return new DerivApiError(message, response.status, firstErr?.code);
+};
+
 // ============================================================================
 // Internal Helpers
 // ============================================================================
-export const getAuthHeaders = (token: string) => ({
-  'Deriv-App-ID': NEW_APP_ID,
-  'Authorization': `Bearer ${token}`,
-  'Content-Type': 'application/json',
-});
+/**
+ * Builds auth headers per Deriv API spec:
+ * - OAuth 2.0 Bearer tokens identify the app automatically (`Deriv-App-ID` is not required).
+ * - Personal Access Tokens (PATs) require `Deriv-App-ID`.
+ */
+export const getAuthHeaders = (
+  token: string,
+  options?: { isPat?: boolean; includeContentType?: boolean }
+): Record<string, string> => {
+  const headers: Record<string, string> = {
+    'Authorization': `Bearer ${token}`,
+  };
+  if (options?.isPat && NEW_APP_ID) {
+    headers['Deriv-App-ID'] = NEW_APP_ID;
+  }
+  if (options?.includeContentType) {
+    headers['Content-Type'] = 'application/json';
+  }
+  return headers;
+};
 
 // ============================================================================
 // OAuth Flow (Backend Exchange)
@@ -73,12 +159,11 @@ export const exchangeCodeForToken = async (code: string, codeVerifier: string): 
   });
 
   if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    const errorMessage = errorData.error || errorData.message || 'Failed to exchange token';
+    const err = await parseRestError(response, 'Failed to exchange token');
     if (import.meta.env.DEV) {
-      console.error(`[AUTH SERVICE] Token exchange failed: ${errorMessage}`);
+      console.error(`[AUTH SERVICE] Token exchange failed: ${err.message}`);
     }
-    throw new Error(errorMessage);
+    throw err;
   }
 
   return response.json();
@@ -89,23 +174,20 @@ export const exchangeCodeForToken = async (code: string, codeVerifier: string): 
 // ============================================================================
 export const getOtpUrl = async (accountId: string, token: string): Promise<string> => {
   try {
-    const response = await fetch(`${API_BASE_URL}/trading/v1/options/accounts/${accountId}/otp`, {
+    const response = await fetch(`${API_BASE_URL}/trading/v1/options/accounts/${encodeURIComponent(accountId)}/otp`, {
       method: 'POST',
       headers: getAuthHeaders(token),
     });
 
     if (!response.ok) {
-      const data = await response.json().catch(() => ({}));
-      if (data.errors && data.errors.length > 0 && data.errors[0].message) {
-        throw new Error(data.errors[0].message);
-      }
-      throw new Error(`Failed to get OTP for WebSocket: ${response.status}`);
+      throw await parseRestError(response, 'Failed to get OTP for WebSocket');
     }
 
     const data = await response.json();
     return data.data.url; 
   } catch (error: unknown) {
-    throw new Error(error instanceof Error ? error.message : 'Failed to fetch OTP');
+    if (error instanceof DerivApiError) throw error;
+    throw new DerivApiError(error instanceof Error ? error.message : 'Failed to fetch OTP');
   }
 };
 
@@ -135,16 +217,12 @@ export const getAccountsInfo = async (token: string): Promise<DerivAccount[]> =>
     });
 
     if (!response.ok) {
-      const data = await response.json().catch(() => ({}));
-      if (data.errors && data.errors.length > 0 && data.errors[0].message) {
-        throw new Error(data.errors[0].message);
-      }
-      throw new Error(`Failed to fetch account info: ${response.status}`);
+      throw await parseRestError(response, 'Failed to fetch account info');
     }
 
     const json = await response.json();
     if (!json.data || json.data.length === 0) {
-      throw new Error('No accounts found');
+      throw new DerivApiError('No accounts found', 404);
     }
 
     // Map to the shape expected by useDeriv
@@ -162,28 +240,26 @@ export const getAccountsInfo = async (token: string): Promise<DerivAccount[]> =>
       };
     });
   } catch (error: unknown) {
-    throw new Error(error instanceof Error ? error.message : 'Network error fetching account info');
+    if (error instanceof DerivApiError) throw error;
+    throw new DerivApiError(error instanceof Error ? error.message : 'Network error fetching account info');
   }
 };
 
 export const resetDemoBalanceRest = async (accountId: string, token: string): Promise<Record<string, unknown>> => {
   try {
-    const response = await fetch(`${API_BASE_URL}/trading/v1/options/accounts/${accountId}/reset-demo-balance`, {
+    const response = await fetch(`${API_BASE_URL}/trading/v1/options/accounts/${encodeURIComponent(accountId)}/reset-demo-balance`, {
       method: 'POST',
-      headers: getAuthHeaders(token),
+      headers: getAuthHeaders(token, { includeContentType: true }),
     });
     
     if (!response.ok) {
-      const data = await response.json().catch(() => ({}));
-      if (data.errors && data.errors.length > 0 && data.errors[0].message) {
-        throw new Error(data.errors[0].message);
-      }
-      throw new Error(`Failed to reset demo balance: ${response.status}`);
+      throw await parseRestError(response, 'Failed to reset demo balance');
     }
 
     return await response.json();
   } catch (error: unknown) {
-    throw new Error(error instanceof Error ? error.message : 'Network error resetting balance');
+    if (error instanceof DerivApiError) throw error;
+    throw new DerivApiError(error instanceof Error ? error.message : 'Network error resetting balance');
   }
 };
 
@@ -194,10 +270,7 @@ export const createRealAccountRest = async (
   try {
     const response = await fetch(`${API_BASE_URL}/trading/v1/options/accounts`, {
       method: 'POST',
-      headers: {
-        ...getAuthHeaders(token),
-        'Content-Type': 'application/json',
-      },
+      headers: getAuthHeaders(token, { includeContentType: true }),
       body: JSON.stringify({
         currency: params.currency || 'USD',
         group: params.group || 'row',
@@ -206,23 +279,21 @@ export const createRealAccountRest = async (
     });
 
     if (!response.ok) {
-      const data = await response.json().catch(() => ({}));
-      if (data.errors && data.errors.length > 0 && data.errors[0].message) {
-        throw new Error(data.errors[0].message);
-      }
-      throw new Error(`Failed to create real account: ${response.status}`);
+      throw await parseRestError(response, 'Failed to create real account');
     }
 
     return await response.json();
   } catch (error: unknown) {
-    throw new Error(error instanceof Error ? error.message : 'Network error creating real account');
+    if (error instanceof DerivApiError) throw error;
+    throw new DerivApiError(error instanceof Error ? error.message : 'Network error creating real account');
   }
 };
 
 // ============================================================================
 // Deriv Wallet Management (REST APIs)
-// Specifications: https://staging-developers.deriv.com/llms/wallet-list.md
-// and https://staging-developers.deriv.com/llms/wallet-transactions.md
+// Specifications: https://developers.deriv.com/llms/wallet-list.md
+// and https://developers.deriv.com/llms/wallet-transactions.md
+// Requires OAuth scope: `payment`
 // ============================================================================
 
 export interface WalletCurrencyBalance {
@@ -276,8 +347,14 @@ export interface WalletTransactionsLinks {
   first: string | null;
 }
 
+export interface WalletTransactionsEnvelope {
+  start_date_time: string | null;
+  end_date_time: string | null;
+  transactions: WalletTransaction[];
+}
+
 export interface WalletTransactionsResponse {
-  data: WalletTransaction[];
+  data: WalletTransactionsEnvelope | WalletTransaction[];
   links?: WalletTransactionsLinks;
 }
 
@@ -291,7 +368,7 @@ export const getWalletList = async (
   try {
     const url = new URL(`${API_BASE_URL}/wallet/v1/wallets`);
     if (conversionCurrency) {
-      url.searchParams.set('conversion_currency', conversionCurrency);
+      url.searchParams.set('conversion_currency', conversionCurrency.toUpperCase());
     }
 
     const response = await fetch(url.toString(), {
@@ -300,22 +377,20 @@ export const getWalletList = async (
     });
 
     if (!response.ok) {
-      const data = await response.json().catch(() => ({}));
-      if (data.errors && data.errors.length > 0 && data.errors[0].message) {
-        throw new Error(data.errors[0].message);
-      }
-      throw new Error(`Failed to fetch wallet list: ${response.status}`);
+      throw await parseRestError(response, 'Failed to fetch wallet list');
     }
 
     const json: WalletListResponse = await response.json();
     return json.data || [];
   } catch (error: unknown) {
-    throw new Error(error instanceof Error ? error.message : 'Network error fetching wallet list');
+    if (error instanceof DerivApiError) throw error;
+    throw new DerivApiError(error instanceof Error ? error.message : 'Network error fetching wallet list');
   }
 };
 
 /**
  * Lists transactions for a specific wallet type using GET /wallet/v1/transactions/{wallet_type}
+ * Uses `per_page` (100-1000) and sends only `page_cursor` when paginating.
  */
 export const getWalletTransactions = async (
   token: string,
@@ -326,18 +401,29 @@ export const getWalletTransactions = async (
     start_date_time?: string;
     end_date_time?: string;
     page_cursor?: string;
+    per_page?: number;
     limit?: number;
   }
 ): Promise<WalletTransactionsResponse> => {
   try {
-    const url = new URL(`${API_BASE_URL}/wallet/v1/transactions/${walletType}`);
-    if (params) {
+    const safeWalletType = ['main', 'p2p', 'partner', 'payment_agent'].includes(walletType)
+      ? walletType
+      : 'main';
+    const url = new URL(`${API_BASE_URL}/wallet/v1/transactions/${encodeURIComponent(safeWalletType)}`);
+
+    if (params?.page_cursor) {
+      // Per Deriv spec, when page_cursor is present, other filters are encoded inside the cursor.
+      url.searchParams.set('page_cursor', params.page_cursor);
+    } else if (params) {
       if (params.request_id) url.searchParams.set('request_id', params.request_id);
-      if (params.transaction_currency) url.searchParams.set('transaction_currency', params.transaction_currency);
+      if (params.transaction_currency) url.searchParams.set('transaction_currency', params.transaction_currency.toUpperCase());
       if (params.start_date_time) url.searchParams.set('start_date_time', params.start_date_time);
       if (params.end_date_time) url.searchParams.set('end_date_time', params.end_date_time);
-      if (params.page_cursor) url.searchParams.set('page_cursor', params.page_cursor);
-      if (params.limit) url.searchParams.set('limit', params.limit.toString());
+      const rawPerPage = params.per_page ?? params.limit;
+      if (rawPerPage !== undefined && Number.isFinite(rawPerPage)) {
+        const clamped = Math.min(1000, Math.max(100, Math.floor(rawPerPage)));
+        url.searchParams.set('per_page', clamped.toString());
+      }
     }
 
     const response = await fetch(url.toString(), {
@@ -346,16 +432,13 @@ export const getWalletTransactions = async (
     });
 
     if (!response.ok) {
-      const data = await response.json().catch(() => ({}));
-      if (data.errors && data.errors.length > 0 && data.errors[0].message) {
-        throw new Error(data.errors[0].message);
-      }
-      throw new Error(`Failed to fetch wallet transactions: ${response.status}`);
+      throw await parseRestError(response, 'Failed to fetch wallet transactions');
     }
 
     return await response.json();
   } catch (error: unknown) {
-    throw new Error(error instanceof Error ? error.message : 'Network error fetching wallet transactions');
+    if (error instanceof DerivApiError) throw error;
+    throw new DerivApiError(error instanceof Error ? error.message : 'Network error fetching wallet transactions');
   }
 };
 
@@ -368,52 +451,41 @@ export const generateAuthUrl = (params: {
   redirectUri?: string;
   action?: 'login' | 'signup';
 }) => {
-  // Use the explicitly required redirect URI from user configuration
   const finalRedirectUri = params.redirectUri || getRedirectUri();
-  
-  // 1. URL strictly as per instructions and DerivApi.txt / AGENTS.md guidelines
   const url = new URL('https://auth.deriv.com/oauth2/auth');
-  
-  // 2. Set strict parameters using URLSearchParams
+
+  // Strict parameters per https://developers.deriv.com/llms/oauth.md
   const searchParams = new URLSearchParams({
     response_type: 'code',
     client_id: OAUTH_CLIENT_ID,
-    app_id: OAUTH_CLIENT_ID,
     redirect_uri: finalRedirectUri,
     scope: OAUTH_SCOPE,
     state: params.state,
     code_challenge: params.codeChallenge,
     code_challenge_method: 'S256',
-    utm_source: 'Bynex'
   });
 
-  // 3. Add Signup specific parameters if needed
   if (params.action === 'signup') {
-    // Open Deriv registration form
     searchParams.set('prompt', 'registration');
 
-    // Retrieve affiliate or stored user referral code
-    const storedRef = (typeof window !== 'undefined' ? (localStorage.getItem('desi_ref') || localStorage.getItem('referral_code')) : null);
-    const finalAffiliateId = storedRef || AFFILIATE_ID;
-
-    if (finalAffiliateId) {
-      searchParams.set('t', finalAffiliateId);
-    }
-
-    if (SIDC) {
-      searchParams.set('sidi', SIDC);
-      searchParams.set('sidc', SIDC);
+    // Attach exactly ONE Deriv partner attribution param from referral link/env (never overwrite with a Bynex user loginid)
+    const partner = getPartnerAttribution();
+    if (partner.value) {
+      searchParams.set(partner.param, partner.value);
     }
 
     searchParams.set('utm_medium', 'affiliate');
+    searchParams.set('utm_source', ENV_UTM_SOURCE || partner.value || 'Bynex');
+
+    // Preserve user-to-user Bynex referral code in utm_campaign for analytics while keeping internal 2% commission in localStorage
+    const storedRef = typeof window !== 'undefined'
+      ? (localStorage.getItem('desi_ref') || localStorage.getItem('referral_code'))
+      : null;
 
     if (storedRef) {
       searchParams.set('utm_campaign', `ref_${storedRef}`);
-    } else {
-      const finalCampaignObj = import.meta.env.VITE_UTM_CAMPAIGN || UTM_CAMPAIGN;
-      if (finalCampaignObj) {
-        searchParams.set('utm_campaign', finalCampaignObj);
-      }
+    } else if (ENV_UTM_CAMPAIGN) {
+      searchParams.set('utm_campaign', ENV_UTM_CAMPAIGN);
     }
   }
 

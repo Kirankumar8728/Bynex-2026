@@ -294,7 +294,9 @@ export const handleOAuthCallback = async (
       returnTo = '/';
     }
     
-    const expiresAt = Date.now() + (tokenData.expires_in - 60) * 1000;
+    const expiresInSec = Number(tokenData.expires_in);
+    const validExpiresIn = Number.isFinite(expiresInSec) && expiresInSec > 0 ? expiresInSec : 3600;
+    const expiresAt = Date.now() + Math.max(0, validExpiresIn - 60) * 1000;
 
     return {
       token: tokenData.access_token,

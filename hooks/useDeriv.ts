@@ -1119,7 +1119,14 @@ export const useDeriv = () => {
       setWallets(list);
       return list;
     } catch (e: unknown) {
-      console.warn('[Deriv Wallets] Error fetching wallet list:', e);
+      const status = (e as { status?: number })?.status;
+      if (status === 403) {
+        setError('Wallets require the "payment" OAuth scope. Enable it in your Deriv app settings and VITE_DERIV_SCOPE.');
+      } else if (status === 401) {
+        setError('Your Deriv session has expired. Please sign in again.');
+      } else {
+        console.warn('[Deriv Wallets] Error fetching wallet list:', e);
+      }
       return [];
     } finally {
       setIsWalletsLoading(false);
@@ -1131,11 +1138,19 @@ export const useDeriv = () => {
     if (!token) return null;
     try {
       const res = await getWalletTransactions(token, walletType, params);
-      setWalletTransactions(res.data || []);
+      const txList = Array.isArray(res?.data) ? res.data : (res?.data?.transactions || []);
+      setWalletTransactions(txList);
       return res;
     } catch (e: unknown) {
+      const status = (e as { status?: number })?.status;
+      if (status === 403) {
+        throw new Error('Wallet transactions require the "payment" OAuth scope. Enable it in your Deriv app settings and VITE_DERIV_SCOPE.');
+      }
+      if (status === 401) {
+        throw new Error('Your Deriv session has expired. Please sign in again.');
+      }
       console.warn('[Deriv Wallets] Error fetching wallet transactions:', e);
-      return null;
+      throw e instanceof Error ? e : new Error('Failed to load wallet transactions');
     }
   }, []);
 

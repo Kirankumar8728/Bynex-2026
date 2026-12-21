@@ -6,7 +6,6 @@ declare module 'express-session' {
   interface SessionData {
     tokens: {
       access_token: string;
-      refresh_token: string;
       expires_at: number;
     }
   }
@@ -14,6 +13,7 @@ declare module 'express-session' {
 
 import { createServer as createViteServer } from "vite";
 import path from "path";
+import crypto from "crypto";
 import { fileURLToPath } from "url";
 import admin from "firebase-admin";
 import archiver from "archiver";
@@ -105,8 +105,9 @@ async function startServer() {
   await ensureAppIcon();
   const app = express();
   app.set('trust proxy', 1);
+  const sessionSecret = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
   app.use(session({
-    secret: process.env.SESSION_SECRET || 'a-very-secure-random-secret',
+    secret: sessionSecret,
     resave: false,
     saveUninitialized: false,
     cookie: { secure: process.env.NODE_ENV === 'production', httpOnly: true, maxAge: 3600000 }
@@ -152,17 +153,34 @@ async function startServer() {
   // Deriv OAuth Callback/Token endpoint
   // ============================================================================
   app.post("/api/deriv/token", async (req: express.Request, res: express.Response) => {
-    const { code, code_verifier, redirect_uri } = req.body;
-    const OAUTH_CLIENT_ID = process.env.VITE_DERIV_CLIENT_ID || '32FjINZV8sXfdKQcVvnZf';
+    const { code, code_verifier, redirect_uri } = req.body || {};
+    const OAUTH_CLIENT_ID = (
+      process.env.VITE_DERIV_CLIENT_ID ||
+      process.env.VITE_DERIV_APP_ID ||
+      '32FjINZV8sXfdKQcVvnZf'
+    ).trim();
     
     // 1. Validation
-    if (!code || !code_verifier || !redirect_uri) {
+    if (
+      typeof code !== 'string' || !code.trim() ||
+      typeof code_verifier !== 'string' || !code_verifier.trim() ||
+      typeof redirect_uri !== 'string' || !redirect_uri.trim()
+    ) {
       console.error("[AUTH ERROR] Missing required parameters for token exchange", { 
-        hasCode: !!code, 
-        hasVerifier: !!code_verifier, 
-        hasRedirect: !!redirect_uri 
+        hasCode: typeof code === 'string' && !!code.trim(), 
+        hasVerifier: typeof code_verifier === 'string' && !!code_verifier.trim(), 
+        hasRedirect: typeof redirect_uri === 'string' && !!redirect_uri.trim() 
       });
       return res.status(400).json({ error: "Missing required parameters (code, code_verifier, or redirect_uri) in request body" });
+    }
+
+    try {
+      const parsedRedirect = new URL(redirect_uri.trim());
+      if (parsedRedirect.protocol !== 'https:' && parsedRedirect.protocol !== 'http:') {
+        return res.status(400).json({ error: "Invalid redirect_uri protocol" });
+      }
+    } catch {
+      return res.status(400).json({ error: "Invalid redirect_uri format" });
     }
 
     console.log(`[AUTH] Initiating Token Exchange with Deriv.
@@ -171,16 +189,15 @@ async function startServer() {
       Redirect: ${redirect_uri}`);
 
     try {
-      // 2. Token request strictly as per documentation: 
+      // 2. Token request strictly as per Deriv OAuth 2.0 docs:
       // - POST to https://auth.deriv.com/oauth2/token
       // - application/x-www-form-urlencoded
       const tokenRequestParams = new URLSearchParams({
         grant_type: 'authorization_code',
-        code: code,
         client_id: OAUTH_CLIENT_ID,
-        app_id: OAUTH_CLIENT_ID,
-        redirect_uri: redirect_uri,
-        code_verifier: code_verifier,
+        code: code.trim(),
+        redirect_uri: redirect_uri.trim(),
+        code_verifier: code_verifier.trim(),
       });
 
       const response = await fetch('https://auth.deriv.com/oauth2/token', {
@@ -209,16 +226,17 @@ async function startServer() {
 
       console.log("[AUTH SUCCESS] Token exchange completed successfully");
 
-      // Secure session recovery without localStorage exposure
+      // Deriv does not issue refresh tokens to third-party apps; store access token + expiry dynamically from expires_in
+      const expiresInSec = Number(data.expires_in);
+      const validExpiresIn = Number.isFinite(expiresInSec) && expiresInSec > 0 ? expiresInSec : 3600;
       req.session.tokens = {
         access_token: data.access_token,
-        refresh_token: data.refresh_token,
-        expires_at: Date.now() + (data.expires_in * 1000)
+        expires_at: Date.now() + (validExpiresIn * 1000)
       };
 
       res.json({
         access_token: data.access_token,
-        expires_in: data.expires_in,
+        expires_in: validExpiresIn,
         token_type: data.token_type
       });
     } catch (error: any) {
@@ -242,12 +260,14 @@ async function startServer() {
   // Session Recovery & Logout Routes
   // ============================================================================
   app.get("/api/deriv/session", (req: express.Request, res: express.Response) => {
-    if (req.session?.tokens?.access_token) {
-      // Return token from secure server session
+    if (req.session?.tokens?.access_token && req.session.tokens.expires_at > Date.now()) {
       res.json({ 
         access_token: req.session.tokens.access_token,
         expires_at: req.session.tokens.expires_at 
       });
+    } else if (req.session?.tokens) {
+      delete req.session.tokens;
+      res.status(401).json({ error: "Session expired" });
     } else {
       res.status(401).json({ error: "No active secure session" });
     }
@@ -392,27 +412,34 @@ async function startServer() {
   app.post("/api/process-trade", async (req: express.Request, res: express.Response) => {
     if (!db) return res.status(500).json({ error: "Firestore not initialized" });
     
-    const { userId, contractId, profit, buyPrice, appId, referrerId } = req.body;
-    if (!userId || !contractId) return res.status(400).json({ error: "Missing data" });
+    const { userId, contractId, profit, buyPrice, appId, referrerId } = req.body || {};
+    if (typeof userId !== 'string' || !userId.trim() || !contractId) {
+      return res.status(400).json({ error: "Missing data" });
+    }
+    const cleanUserId = userId.trim();
+    const cleanReferrerId = (typeof referrerId === 'string' && referrerId.trim()) ? referrerId.trim() : null;
 
     // Exclude demo/virtual accounts from rewards (VRTC, VR, DOT)
-    if (userId.startsWith('VRTC') || userId.startsWith('VR') || userId.startsWith('DOT')) {
+    const upperId = cleanUserId.toUpperCase();
+    if (upperId.startsWith('VRTC') || upperId.startsWith('VR') || upperId.startsWith('DOT')) {
       return res.json({ success: false, reason: "Demo trades are excluded from commission" });
     }
 
     // Only reward trades made through Bynex Trader app
-    const VALID_APP_ID = process.env.VITE_DERIV_APP_ID || '1089';
-    const appStr = appId ? appId.toString() : '';
-    const ALLOWED_APP_IDS = [VALID_APP_ID, '1089', '32FjINZV8sXfdKQcVvnZf', '111810'];
-    if (!appId || !ALLOWED_APP_IDS.includes(appStr)) {
+    const envAppId = (process.env.VITE_DERIV_APP_ID || '').trim();
+    const envClientId = (process.env.VITE_DERIV_CLIENT_ID || '').trim();
+    const appStr = appId !== undefined && appId !== null ? String(appId).trim() : '';
+    const ALLOWED_APP_IDS = [envAppId, envClientId, '1089', '32FjINZV8sXfdKQcVvnZf', '111810'].filter(Boolean);
+    if (!appStr || !ALLOWED_APP_IDS.includes(appStr)) {
       return res.json({ success: false, reason: "External trade ignored" });
     }
 
     try {
-      const tradeRef = db.collection("balances").doc(userId).collection("trades").doc(contractId.toString());
+      const cleanContractId = String(contractId).trim();
+      const tradeRef = db.collection("balances").doc(cleanUserId).collection("trades").doc(cleanContractId);
       
       // Determine who gets the commission (Referrer gets priority, then user as cashback)
-      const commissionTargetId = (referrerId && referrerId !== userId) ? referrerId : userId;
+      const commissionTargetId = (cleanReferrerId && cleanReferrerId !== cleanUserId) ? cleanReferrerId : cleanUserId;
       const targetRef = db.collection("balances").doc(commissionTargetId);
       let calculatedCommission = 0;
 
@@ -431,7 +458,7 @@ async function startServer() {
           buyPrice: Number(buyPrice || 0),
           profit: Number(profit || 0),
           commission: calculatedCommission,
-          referrerId: referrerId || null,
+          referrerId: cleanReferrerId,
           timestamp: admin.firestore.FieldValue.serverTimestamp()
         });
 
@@ -442,8 +469,8 @@ async function startServer() {
         }, { merge: true });
 
         // If referred by another user, track unique referral connection & count
-        if (referrerId && referrerId !== userId) {
-          const refDocRef = targetRef.collection("referrals").doc(userId);
+        if (cleanReferrerId && cleanReferrerId !== cleanUserId) {
+          const refDocRef = targetRef.collection("referrals").doc(cleanUserId);
           const refDoc = await t.get(refDocRef);
           if (!refDoc.exists) {
             t.set(refDocRef, {
