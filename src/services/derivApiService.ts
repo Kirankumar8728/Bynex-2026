@@ -5,19 +5,15 @@ const envAppId = (import.meta.env.VITE_DERIV_APP_ID || '').trim();
 
 // Per Deriv OAuth docs, Deriv-App-ID and OAuth client_id are the same application identifier.
 export const OAUTH_CLIENT_ID = envClientId || envAppId || '32FjINZV8sXfdKQcVvnZf';
-export const NEW_APP_ID = envAppId || envClientId || '1089';
+export const NEW_APP_ID = envAppId || envClientId || OAUTH_CLIENT_ID;
 
-const PARTNER_PARAM_NAMES = ['t', 'affiliate_token', 'sidc', 'sidi', 'ca'] as const;
+// Per https://developers.deriv.com/docs/intro/oauth/ — four equivalent tracking token aliases.
+const PARTNER_PARAM_NAMES = ['t', 'affiliate_token', 'sidi', 'ca'] as const;
 type PartnerParamName = (typeof PARTNER_PARAM_NAMES)[number];
 
 const DEFAULT_REFERRAL_LINK = 'https://t.deriv.link?t=77WSLTRXT6ZZ';
 const ENV_REFERRAL_LINK = (import.meta.env.VITE_DERIV_REFERRAL_LINK || '').trim();
-const ENV_AFFILIATE_ID = (
-  import.meta.env.VITE_DERIV_AFFILIATE_ID ||
-  import.meta.env.VITE_AFFILIATE_TOKEN ||
-  ''
-).trim();
-const ENV_SIDC = (import.meta.env.VITE_DERIV_SIDC || '').trim();
+const ENV_AFFILIATE_ID = (import.meta.env.VITE_DERIV_AFFILIATE_ID || '').trim();
 const ENV_UTM_CAMPAIGN = (
   import.meta.env.VITE_DERIV_UTM_CAMPAIGN ||
   import.meta.env.VITE_UTM_CAMPAIGN ||
@@ -27,10 +23,10 @@ const ENV_UTM_SOURCE = (import.meta.env.VITE_DERIV_UTM_SOURCE || '').trim();
 
 /**
  * Extracts a single official Deriv partner attribution parameter from a referral link or env vars.
- * Per Deriv OAuth docs, send only ONE of: t, affiliate_token, sidi, sidc, or ca.
+ * Per Deriv OAuth docs, send only ONE of: t, affiliate_token, sidi, or ca.
  */
 export const getPartnerAttribution = (): { param: PartnerParamName; value: string } => {
-  const linkCandidate = ENV_REFERRAL_LINK || (!ENV_AFFILIATE_ID && !ENV_SIDC ? DEFAULT_REFERRAL_LINK : '');
+  const linkCandidate = ENV_REFERRAL_LINK || (!ENV_AFFILIATE_ID ? DEFAULT_REFERRAL_LINK : '');
 
   if (linkCandidate) {
     try {
@@ -44,16 +40,12 @@ export const getPartnerAttribution = (): { param: PartnerParamName; value: strin
         }
       }
     } catch {
-      // Fall through to explicit affiliate ID / SIDC env vars
+      // Fall through to explicit affiliate ID env var
     }
   }
 
   if (ENV_AFFILIATE_ID) {
     return { param: 't', value: ENV_AFFILIATE_ID };
-  }
-
-  if (ENV_SIDC) {
-    return { param: 'sidc', value: ENV_SIDC };
   }
 
   return { param: 't', value: '77WSLTRXT6ZZ' };

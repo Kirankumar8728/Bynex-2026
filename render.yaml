@@ -10,32 +10,25 @@ services:
         value: production
       - key: PORT
         value: 10000
-      - key: APP_URL
-        sync: false
-        description: "The live URL of this Render web service (e.g., https://bynex-trader.onrender.com)"
       - key: SESSION_SECRET
         generateValue: true
-      - key: VITE_DERIV_CLIENT_ID
-        sync: false
-        description: "Your Deriv OAuth App ID / Client ID"
       - key: VITE_DERIV_APP_ID
         sync: false
-        description: "Your Deriv App ID (often identical to Client ID)"
+        description: "Your Deriv App ID (same as OAuth Client ID in Deriv dashboard)"
+      - key: VITE_DERIV_CLIENT_ID
+        sync: false
+        description: "Your Deriv OAuth Client ID"
+      - key: VITE_DERIV_SCOPE
+        value: "trade account_manage"
       - key: VITE_REDIRECT_URI
         value: "https://bynex-trader-i2we.onrender.com/callback"
-      - key: TELEGRAM_BOT_TOKEN
+      - key: VITE_DERIV_REFERRAL_LINK
+        value: "https://t.deriv.link?t=77WSLTRXT6ZZ"
+      - key: VITE_DERIV_AFFILIATE_ID
+        value: "77WSLTRXT6ZZ"
+      - key: VITE_DERIV_UTM_SOURCE
+        value: "77WSLTRXT6ZZ"
+      - key: VITE_DERIV_UTM_CAMPAIGN
         sync: false
         optional: true
-        description: "Your Telegram Bot Access Token (optional if not using Telegram Integration)"
-      - key: FIREBASE_PROJECT_ID
-        sync: false
-        optional: true
-      - key: FIREBASE_CLIENT_EMAIL
-        sync: false
-        optional: true
-      - key: FIREBASE_PRIVATE_KEY
-        sync: false
-        optional: true
-      - key: GEMINI_API_KEY
-        sync: false
-        optional: true
+

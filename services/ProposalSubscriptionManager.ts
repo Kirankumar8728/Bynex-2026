@@ -194,8 +194,8 @@ export class ProposalSubscriptionManager {
       const p = data.proposal;
       if (!p) return;
 
-      // Update active subscription details
-      this.activeSubscriptionId = p.id;
+      // Update active subscription details (forget requires subscription.id, not proposal.id)
+      this.activeSubscriptionId = data.subscription?.id || null;
       this.activeSubscriptionType = data.echo_req?.contract_type;
 
       const proposalResult: Proposal = {

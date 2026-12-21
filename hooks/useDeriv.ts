@@ -28,8 +28,10 @@ import { ProposalEngine } from '../services/ProposalEngine';
 // ============================================================================
 // Utility / Helpers
 // ============================================================================
-const getReconnectDelay = (_attempt: number) => {
-  return 1000; // Always retry in 1 second on connection drop
+const getReconnectDelay = (attempt: number) => {
+  const base = Math.min(30000, 1000 * Math.pow(2, Math.max(0, attempt)));
+  const jitter = Math.floor(Math.random() * 500);
+  return base + jitter;
 };
 
 // ============================================================================
@@ -75,6 +77,7 @@ export const useDeriv = () => {
   const publicWs = useRef<WebSocket | null>(null);
   const authWs = useRef<WebSocket | null>(null);
   const proposalIds = useRef<Record<string, string>>({});
+  const proposalSubIds = useRef<Record<string, string>>({});
   const lastProposalParams = useRef<Record<string, any>>({});
   const pendingProposals = useRef<Set<string>>(new Set());
   const pendingForget = useRef<Set<string>>(new Set());
@@ -99,6 +102,7 @@ export const useDeriv = () => {
 
     setProposals({});
     proposalIds.current = {};
+    proposalSubIds.current = {};
     proposalWs.current = {};
     lastProposalParams.current = {};
     pendingProposals.current.clear();
@@ -173,6 +177,9 @@ export const useDeriv = () => {
           submarket_display_name: m.submarket_display_name
         })));
       } else if (data.msg_type === 'tick') {
+        if (data.subscription?.id) {
+          tickSubscriptionId.current = data.subscription.id;
+        }
         setLastTick((prev: any) => {
           const newTick = {
             underlying_symbol: data.tick.underlying_symbol || data.tick.symbol,
@@ -194,6 +201,9 @@ export const useDeriv = () => {
         pendingProposals.current.delete(pType);
         const p = data.proposal;
         proposalIds.current[pType] = p.id;
+        if (data.subscription?.id) {
+          proposalSubIds.current[pType] = data.subscription.id;
+        }
         setProposals(prev => ({
           ...prev,
           [pType]: {
@@ -259,6 +269,7 @@ export const useDeriv = () => {
         // Purge any stale unauthenticated proposals from state and refs
         setProposals({});
         proposalIds.current = {};
+        proposalSubIds.current = {};
         proposalWs.current = {};
         pendingProposals.current.clear();
 
@@ -281,7 +292,6 @@ export const useDeriv = () => {
         socket.send(JSON.stringify({ profit_table: 1, limit: 50, description: 1 }));
         socket.send(JSON.stringify({ statement: 1, limit: 50, description: 1 }));
         socket.send(JSON.stringify({ proposal_open_contract: 1, subscribe: 1 }));
-        socket.send(JSON.stringify({ get_settings: 1 }));
 
         // Trigger clean proposal re-subscription on authenticated WS
         setProposalTrigger(prev => prev + 1);
@@ -306,6 +316,7 @@ export const useDeriv = () => {
             if (pType) {
               pendingProposals.current.delete(pType);
               delete proposalIds.current[pType];
+              delete proposalSubIds.current[pType];
               delete proposalWs.current[pType];
               setProposals(prev => {
                 const next = { ...prev };
@@ -345,14 +356,6 @@ export const useDeriv = () => {
         }
 
         switch (data.msg_type) {
-          case 'get_settings':
-            if (data.get_settings?.email) {
-              const email = String(data.get_settings.email);
-              localStorage.setItem('deriv_user_email', email);
-              setAccount(prev => prev ? { ...prev, email } : null);
-              setAvailableAccounts(prev => prev.map(acc => ({ ...acc, email })));
-            }
-            break;
           case 'balance': {
             let newBal: number | undefined;
             if (data.balance.accounts) {
@@ -380,9 +383,8 @@ export const useDeriv = () => {
             break;
           }
           case 'transaction':
-            // Live update for trade history
+            // Live update for trade history (balance is already subscribed via balance: 1, subscribe: 1)
             authWs.current?.send(JSON.stringify({ profit_table: 1, limit: 50, description: 1 }));
-            authWs.current?.send(JSON.stringify({ balance: 1 }));
             break;
           case 'get_account_status':
             setAccountStatus(data.get_account_status);
@@ -441,7 +443,7 @@ export const useDeriv = () => {
                 const existingIndex = prev.findIndex(h => Number(h.contract_id) === contractId);
                 const updatedItem: TradeHistory = {
                   contract_id: contractId,
-                  underlying_symbol: contract.underlying,
+                  underlying_symbol: contract.underlying_symbol || contract.underlying,
                   buy_price: buyPrice,
                   sell_price: sellPrice || 0,
                   bid_price: bidPrice,
@@ -480,7 +482,10 @@ export const useDeriv = () => {
               });
 
               if (authWs.current?.readyState === WebSocket.OPEN) {
-                authWs.current.send(JSON.stringify({ balance: 1 }));
+                // Release per-contract stream after settlement per Deriv best practices
+                if (data.subscription?.id && data.echo_req?.contract_id) {
+                  authWs.current.send(JSON.stringify({ forget: data.subscription.id }));
+                }
                 authWs.current.send(JSON.stringify({ profit_table: 1, limit: 50, description: 1 }));
               }
             } else {
@@ -591,6 +596,9 @@ export const useDeriv = () => {
             pendingProposals.current.delete(pType);
             const p = data.proposal;
             proposalIds.current[pType] = p.id;
+            if (data.subscription?.id) {
+              proposalSubIds.current[pType] = data.subscription.id;
+            }
             setProposals(prev => ({
               ...prev,
               [pType]: {
@@ -831,6 +839,7 @@ export const useDeriv = () => {
             return next;
           });
           delete proposalIds.current[type];
+          delete proposalSubIds.current[type];
           // Increment trigger to force TradeForm to re-subscribe immediately
           setProposalTrigger(prev => prev + 1);
         }
@@ -970,22 +979,25 @@ export const useDeriv = () => {
       return;
     }
 
-    // 1. Unsubscribe from the old stream if it exists on ANY socket
-    if (proposalIds.current[type]) {
-      const oldId = proposalIds.current[type];
+    // 1. Unsubscribe from the old stream using subscription.id (not proposal.id) if it exists
+    if (proposalSubIds.current[type] || proposalIds.current[type]) {
+      const oldSubId = proposalSubIds.current[type];
       const oldWs = proposalWs.current[type];
       
-      if (import.meta.env.DEV) {
-        console.log(`[DERIV] Forgetting old subscription ${oldId} for ${type}`);
-      }
-      // Send forget specifically to the WS that owned the subscription
-      if (oldWs && oldWs.readyState === WebSocket.OPEN) {
-        oldWs.send(JSON.stringify({ forget: oldId }));
-      } else {
-        send({ forget: oldId });
+      if (oldSubId) {
+        if (import.meta.env.DEV) {
+          console.log(`[DERIV] Forgetting old subscription ${oldSubId} for ${type}`);
+        }
+        // Send forget specifically to the WS that owned the subscription
+        if (oldWs && oldWs.readyState === WebSocket.OPEN) {
+          oldWs.send(JSON.stringify({ forget: oldSubId }));
+        } else {
+          send({ forget: oldSubId });
+        }
       }
       
       delete proposalIds.current[type];
+      delete proposalSubIds.current[type];
       delete proposalWs.current[type];
     }
     
@@ -1103,7 +1115,7 @@ export const useDeriv = () => {
       
       // Update balance by re-fetching
       if (authWs.current?.readyState === WebSocket.OPEN) {
-        authWs.current.send(JSON.stringify({ balance: 1, account: 'all' }));
+        authWs.current.send(JSON.stringify({ balance: 1 }));
       }
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Failed to reset demo balance');
