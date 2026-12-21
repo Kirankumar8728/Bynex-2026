@@ -15,12 +15,12 @@ import { createServer as createViteServer } from "vite";
 import path from "path";
 import crypto from "crypto";
 import { fileURLToPath } from "url";
-import admin from "firebase-admin";
 import archiver from "archiver";
 import { GoogleGenAI, Type } from "@google/genai";
 import fs from "fs";
 
 import { analyzeMarketData } from "./services/technicalAnalysis.js";
+import { LocalDatabase, LocalSessionStore } from "./server/localDb.js";
 
 const _filename = typeof import.meta.url !== 'undefined' ? fileURLToPath(import.meta.url) : (typeof __filename !== 'undefined' ? __filename : '');
 const _dirname = typeof import.meta.url !== 'undefined' ? path.dirname(_filename) : (typeof __dirname !== 'undefined' ? __dirname : '');
@@ -75,28 +75,14 @@ async function ensureAppIcon() {
 }
 
 // ============================================================================
-// Firebase Integration
+// Local Hostinger Database & Session Store (No external DB required)
 // ============================================================================
-// Initialize Firebase Admin
-let db: admin.firestore.Firestore | undefined;
+const dataDir = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : path.join(rootDir, "data");
 
-try {
-  if (process.env.FIREBASE_PROJECT_ID && process.env.FIREBASE_PRIVATE_KEY) {
-    admin.initializeApp({
-      credential: admin.credential.cert({
-        projectId: process.env.FIREBASE_PROJECT_ID,
-        clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
-        privateKey: process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, '\n'),
-      }),
-    });
-    db = admin.firestore();
-    console.log("Firebase Admin initialized successfully");
-  } else {
-    console.warn("Firebase Admin environment variables missing. Firestore features will be disabled.");
-  }
-} catch (error) {
-  console.error("Failed to initialize Firebase Admin:", error);
-}
+const localDb = new LocalDatabase(dataDir);
+const sessionStore = new LocalSessionStore(dataDir, 24 * 60 * 60 * 1000);
 
 // ============================================================================
 // Express Application & API Routes
@@ -105,12 +91,19 @@ async function startServer() {
   await ensureAppIcon();
   const app = express();
   app.set('trust proxy', 1);
+  const isProduction = process.env.NODE_ENV === 'production';
   const sessionSecret = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
   app.use(session({
+    store: sessionStore,
     secret: sessionSecret,
     resave: false,
     saveUninitialized: false,
-    cookie: { secure: process.env.NODE_ENV === 'production', httpOnly: true, maxAge: 3600000 }
+    cookie: {
+      secure: isProduction,
+      httpOnly: true,
+      sameSite: 'lax',
+      maxAge: 24 * 60 * 60 * 1000
+    }
   }));
   const PORT = Number(process.env.PORT) || 3000;
 
@@ -138,7 +131,7 @@ async function startServer() {
     // Append files from the root directory, ignoring node_modules, dist, and .git
     archive.glob("**/*", {
       cwd: rootDir,
-      ignore: ["node_modules/**", "dist/**", ".git/**", "firebase-debug.log"],
+      ignore: ["node_modules/**", "dist/**", ".git/**", "firebase-debug.log", "data/**"],
       dot: true
     });
 
@@ -146,7 +139,11 @@ async function startServer() {
   });
 
   app.get("/api/health", (req: express.Request, res: express.Response) => {
-    res.json({ status: "ok" });
+    res.json({
+      status: "ok",
+      storage: "local",
+      uptimeSec: Math.floor(process.uptime())
+    });
   });
 
   // ============================================================================
@@ -284,67 +281,45 @@ async function startServer() {
   });
 
   // ============================================================================
-  // Cashier & Balance Routes
+  // Cashier, Referrals & Balance Routes (Local Hostinger Database)
   // ============================================================================
   const handleCreateWithdrawal = async (req: express.Request, res: express.Response) => {
-    if (!db) return res.status(500).json({ error: "Firestore not initialized" });
-    
-    const withdrawal = req.body;
-    withdrawal.timestamp = new Date().toISOString();
-    withdrawal.status = 'pending';
-    
+    const { userId, amount, method, details } = req.body || {};
+    if (typeof userId !== 'string' || !userId.trim()) {
+      return res.status(400).json({ success: false, error: "User ID is required" });
+    }
+    const parsedAmount = Number(amount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      return res.status(400).json({ success: false, error: "Invalid withdrawal amount" });
+    }
+    if (typeof method !== 'string' || !method.trim() || typeof details !== 'string' || !details.trim()) {
+      return res.status(400).json({ success: false, error: "Withdrawal method and details are required" });
+    }
+
     try {
-      const userRef = db.collection("balances").doc(withdrawal.userId);
-      const withdrawalRef = db.collection("withdrawals").doc();
-
-      await db.runTransaction(async (t) => {
-        const userDoc = await t.get(userRef);
-        const currentBalance = userDoc.exists ? (userDoc.data()?.balance || 0) : 0;
-
-        if (currentBalance < withdrawal.amount) {
-          throw new Error("Insufficient balance");
-        }
-
-        // Deduct balance
-        t.set(userRef, {
-          balance: admin.firestore.FieldValue.increment(-withdrawal.amount)
-        }, { merge: true });
-
-        // Save withdrawal request
-        t.set(withdrawalRef, withdrawal);
+      const record = await localDb.createWithdrawal({
+        userId: userId.trim(),
+        amount: parsedAmount,
+        method: method.trim(),
+        details: details.trim(),
       });
-
-      res.json({ success: true, id: withdrawalRef.id });
+      res.json({ success: true, id: record.id, withdrawal: record });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message || "Failed to save withdrawal" });
+      const statusCode = error?.message === 'Insufficient balance' ? 400 : 500;
+      res.status(statusCode).json({ success: false, error: error.message || "Failed to save withdrawal" });
     }
   };
 
   app.post("/api/w-requests", handleCreateWithdrawal);
   app.post("/api/withdrawals", handleCreateWithdrawal);
 
-  const handleGetWithdrawals = async (req: express.Request, res: express.Response) => {
-    const requestId = Math.random().toString(36).substring(7);
-    console.log(`[API] [${requestId}] Starting handleGetWithdrawals`);
-    
-    if (!db) {
-      console.warn(`[API] [${requestId}] Firestore not initialized for /api/w-requests`);
-      return res.json([]);
-    }
-    
-    console.log(`[API] [${requestId}] Fetching withdrawals from Firestore...`);
-    const startTime = Date.now();
+  const handleGetWithdrawals = async (_req: express.Request, res: express.Response) => {
     try {
-      const snapshot = await db.collection("withdrawals").orderBy("timestamp", "desc").limit(50).get();
-      const duration = Date.now() - startTime;
-      console.log(`[API] [${requestId}] Firestore query took ${duration}ms. Found ${snapshot.size} docs.`);
-      
-      const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-      console.log(`[API] [${requestId}] Sending ${data.length} records`);
+      const data = localDb.getWithdrawals(50);
       res.json(data);
     } catch (error: any) {
-      console.error(`[API] [${requestId}] Failed to fetch withdrawals from Firestore:`, error.message || error);
-      res.status(500).json({ error: "Failed to connect to withdrawal database", details: error.message });
+      console.error("[API] Failed to fetch withdrawals from local DB:", error.message || error);
+      res.status(500).json({ error: "Failed to read withdrawal database" });
     }
   };
 
@@ -352,35 +327,22 @@ async function startServer() {
   app.get("/api/withdrawals", handleGetWithdrawals);
 
   const handleUpdateWithdrawal = async (req: express.Request, res: express.Response) => {
-    if (!db) return res.status(500).json({ error: "Firestore not initialized" });
-    
-    const { id } = req.params;
-    const { status, rejectionReason } = req.body;
-    
+    const id = String(req.params.id || '').trim();
+    const { status, rejectionReason } = req.body || {};
+    if (!id || (status !== 'paid' && status !== 'rejected')) {
+      return res.status(400).json({ success: false, error: "Valid withdrawal ID and status ('paid' or 'rejected') required" });
+    }
+
     try {
-      const withdrawalRef = db.collection("withdrawals").doc(id as string);
-
-      await db.runTransaction(async (t) => {
-        const doc = await t.get(withdrawalRef);
-        if (!doc.exists) throw new Error("Withdrawal not found");
-
-        const data = doc.data();
-        if (data?.status !== 'pending') throw new Error("Withdrawal already processed");
-
-        t.update(withdrawalRef, { status, rejectionReason: rejectionReason || null });
-
-        // Refund balance if rejected
-        if (status === 'rejected') {
-          const userRef = db.collection("balances").doc(data?.userId);
-          t.set(userRef, {
-            balance: admin.firestore.FieldValue.increment(data?.amount)
-          }, { merge: true });
-        }
-      });
-
-      res.json({ success: true });
+      const updated = await localDb.updateWithdrawalStatus(
+        id,
+        status,
+        typeof rejectionReason === 'string' ? rejectionReason : undefined
+      );
+      res.json({ success: true, withdrawal: updated });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message || "Failed to update withdrawal" });
+      const statusCode = typeof error?.statusCode === 'number' ? error.statusCode : 500;
+      res.status(statusCode).json({ success: false, error: error.message || "Failed to update withdrawal" });
     }
   };
 
@@ -388,30 +350,32 @@ async function startServer() {
   app.patch("/api/withdrawals/:id", handleUpdateWithdrawal);
 
   app.get("/api/referral-balance/:userId", async (req: express.Request, res: express.Response) => {
-    if (!db) return res.json({ balance: 0, totalReferrals: 0 }); // Return 0 if Firestore is not initialized
-    
-    const { userId } = req.params;
+    const userId = String(req.params.userId || '').trim();
+    if (!userId) {
+      return res.json({ balance: 0, totalReferrals: 0 });
+    }
     try {
-      const doc = await db.collection("balances").doc(userId as string).get();
-      if (doc.exists) {
-        const data = doc.data() || {};
-        res.json({
-          balance: data.balance || 0,
-          totalReferrals: data.referralsCount || 0,
-          ...data
-        });
-      } else {
-        res.json({ balance: 0, totalReferrals: 0 });
-      }
+      const rec = localDb.getBalance(userId);
+      res.json({
+        balance: rec.balance,
+        totalReferrals: rec.referralsCount,
+        updatedAt: rec.updatedAt || null,
+      });
     } catch (error) {
       console.error("Failed to fetch balance:", error);
       res.json({ balance: 0, totalReferrals: 0 });
     }
   });
 
+  app.get("/api/admin/referrals", (_req: express.Request, res: express.Response) => {
+    try {
+      res.json({ success: true, ...localDb.getSummary() });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message || "Failed to load referral summary" });
+    }
+  });
+
   app.post("/api/process-trade", async (req: express.Request, res: express.Response) => {
-    if (!db) return res.status(500).json({ error: "Firestore not initialized" });
-    
     const { userId, contractId, profit, buyPrice, appId, referrerId } = req.body || {};
     if (typeof userId !== 'string' || !userId.trim() || !contractId) {
       return res.status(400).json({ error: "Missing data" });
@@ -429,63 +393,25 @@ async function startServer() {
     const envAppId = (process.env.VITE_DERIV_APP_ID || '').trim();
     const envClientId = (process.env.VITE_DERIV_CLIENT_ID || '').trim();
     const appStr = appId !== undefined && appId !== null ? String(appId).trim() : '';
-    const ALLOWED_APP_IDS = [envAppId, envClientId, '1089', '32FjINZV8sXfdKQcVvnZf', '111810'].filter(Boolean);
+    const ALLOWED_APP_IDS = [envAppId, envClientId, '32FjINZV8sXfdKQcVvnZf', '111810'].filter(Boolean);
     if (!appStr || !ALLOWED_APP_IDS.includes(appStr)) {
       return res.json({ success: false, reason: "External trade ignored" });
     }
 
     try {
       const cleanContractId = String(contractId).trim();
-      const tradeRef = db.collection("balances").doc(cleanUserId).collection("trades").doc(cleanContractId);
-      
-      // Determine who gets the commission (Referrer gets priority, then user as cashback)
-      const commissionTargetId = (cleanReferrerId && cleanReferrerId !== cleanUserId) ? cleanReferrerId : cleanUserId;
-      const targetRef = db.collection("balances").doc(commissionTargetId);
-      let calculatedCommission = 0;
-
-      await db.runTransaction(async (t) => {
-        const tradeDoc = await t.get(tradeRef);
-        if (tradeDoc.exists) {
-          throw new Error("Duplicate trade");
-        }
-
-        // Commission is 2% of trade stake/buyPrice
-        const stakeAmount = Number(buyPrice || Math.abs(Number(profit)) || 1); 
-        calculatedCommission = stakeAmount * 0.02;
-        
-        // Save the trade receipt for the trading user
-        t.set(tradeRef, {
-          buyPrice: Number(buyPrice || 0),
-          profit: Number(profit || 0),
-          commission: calculatedCommission,
-          referrerId: cleanReferrerId,
-          timestamp: admin.firestore.FieldValue.serverTimestamp()
-        });
-
-        // Increment target's balance by 2% commission
-        t.set(targetRef, {
-          balance: admin.firestore.FieldValue.increment(calculatedCommission),
-          updatedAt: admin.firestore.FieldValue.serverTimestamp()
-        }, { merge: true });
-
-        // If referred by another user, track unique referral connection & count
-        if (cleanReferrerId && cleanReferrerId !== cleanUserId) {
-          const refDocRef = targetRef.collection("referrals").doc(cleanUserId);
-          const refDoc = await t.get(refDocRef);
-          if (!refDoc.exists) {
-            t.set(refDocRef, {
-              firstTradedAt: admin.firestore.FieldValue.serverTimestamp()
-            });
-            t.set(targetRef, {
-              referralsCount: admin.firestore.FieldValue.increment(1)
-            }, { merge: true });
-          }
-        }
+      const result = await localDb.processTradeCommission({
+        userId: cleanUserId,
+        contractId: cleanContractId,
+        buyPrice: Number(buyPrice || 0),
+        profit: Number(profit || 0),
+        referrerId: cleanReferrerId,
       });
 
-      res.json({ success: true, commission: calculatedCommission, awardedTo: commissionTargetId });
+      res.json({ success: true, commission: result.commission, awardedTo: result.awardedTo });
     } catch (error: any) {
-      res.status(500).json({ success: false, error: error.message || "Failed to record trade" });
+      const statusCode = typeof error?.statusCode === 'number' ? error.statusCode : 500;
+      res.status(statusCode).json({ success: false, error: error.message || "Failed to record trade" });
     }
   });
 
@@ -533,9 +459,11 @@ async function startServer() {
 
   // Graceful shutdown
   process.on('SIGTERM', async () => {
+    sessionStore.stop();
     process.exit(0);
   });
   process.on('SIGINT', async () => {
+    sessionStore.stop();
     process.exit(0);
   });
 }

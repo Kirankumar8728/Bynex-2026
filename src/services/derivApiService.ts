@@ -503,3 +503,123 @@ export const parseOAuthCallback = () => {
     errorDescription,
   };
 };
+
+// ============================================================================
+// Partner & Markup Verification API (requires application_read OAuth scope)
+// ============================================================================
+export interface MarkupBreakdownRow {
+  app_id?: string | number;
+  total_app_markup_usd?: number;
+  total_volume_usd?: number;
+  total_payout_usd?: number;
+  total_contract_count?: number;
+  total_client_count?: number;
+  [key: string]: unknown;
+}
+
+export interface MarkupStatisticsData {
+  total_app_markup_usd: number;
+  total_volume_usd: number;
+  total_payout_usd: number;
+  total_contract_count: number;
+  total_client_count: number;
+  breakdown?: MarkupBreakdownRow[];
+}
+
+export interface PartnerAnalyticsOverview {
+  period: { start_date: string; end_date: string };
+  currency: string;
+  has_lifetime_referred_client: boolean;
+  signups: {
+    total: number;
+    real_accounts: number;
+    first_time_depositors: number;
+    first_time_traders: number;
+  };
+  master_partner: {
+    earnings_occurred: number;
+    active_subpartners: number;
+  };
+  activity: {
+    paid: number;
+    pending: number;
+    active_traders: number;
+  };
+}
+
+export interface ClientTagCheckResult {
+  partner_id: number;
+  total_checked: number;
+  tagged_count: number;
+  clients: Array<{
+    client_id: string;
+    is_tagged: boolean;
+  }>;
+}
+
+export const getMarkupStatistics = async (
+  token: string,
+  dateFrom: string,
+  dateTo: string
+): Promise<MarkupStatisticsData> => {
+  const url = new URL(`${API_BASE_URL}/applications/v1/markup-statistics`);
+  url.searchParams.set('date_from', dateFrom);
+  url.searchParams.set('date_to', dateTo);
+
+  const response = await fetch(url.toString(), {
+    method: 'GET',
+    headers: getAuthHeaders(token),
+  });
+
+  if (!response.ok) {
+    throw await parseRestError(response, 'Failed to fetch markup statistics');
+  }
+
+  const json = await response.json();
+  return (json?.data || json) as MarkupStatisticsData;
+};
+
+export const getPartnerAnalyticsOverview = async (
+  token: string,
+  startDate: string,
+  endDate: string
+): Promise<PartnerAnalyticsOverview> => {
+  const url = new URL(`${API_BASE_URL}/partners/analytics/v1/overview`);
+  url.searchParams.set('start_date', startDate);
+  url.searchParams.set('end_date', endDate);
+
+  const response = await fetch(url.toString(), {
+    method: 'GET',
+    headers: getAuthHeaders(token),
+  });
+
+  if (!response.ok) {
+    throw await parseRestError(response, 'Failed to fetch partner analytics');
+  }
+
+  const json = await response.json();
+  return (json?.data || json) as PartnerAnalyticsOverview;
+};
+
+export const checkPartnerClientTags = async (
+  token: string,
+  clientIds: string[]
+): Promise<ClientTagCheckResult> => {
+  const cleaned = clientIds.map((id) => id.trim()).filter(Boolean).slice(0, 100);
+  if (cleaned.length === 0) {
+    throw new DerivApiError('Enter at least one client ID to check', 400);
+  }
+
+  const response = await fetch(`${API_BASE_URL}/partners/client-tags/check`, {
+    method: 'POST',
+    headers: getAuthHeaders(token, { includeContentType: true }),
+    body: JSON.stringify({ client_ids: cleaned }),
+  });
+
+  if (!response.ok) {
+    throw await parseRestError(response, 'Failed to verify client tags');
+  }
+
+  const json = await response.json();
+  return (json?.data || json) as ClientTagCheckResult;
+};

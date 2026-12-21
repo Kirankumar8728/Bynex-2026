@@ -24,6 +24,7 @@ import AIBottomSheet from './components/AIBottomSheet';
 import FloatingTradeButton from './components/FloatingTradeButton';
 import { P2PView } from './components/P2PView';
 import { CashierHub } from './components/CashierHub';
+import { PartnerVerificationPanel } from './components/PartnerVerificationPanel';
 
 const TradingChart = lazy(() => import('./components/TradingChart'));
 import { 
@@ -256,6 +257,9 @@ const App: React.FC = () => {
   const [isAdminLoggedIn, setIsAdminLoggedIn] = useState(false);
   const [adminPassword, setAdminPassword] = useState('');
   const [adminError, setAdminError] = useState('');
+  const [adminTab, setAdminTab] = useState<'withdrawals' | 'partners'>('withdrawals');
+  const [rejectingId, setRejectingId] = useState<string | null>(null);
+  const [rejectionReasonInput, setRejectionReasonInput] = useState('');
   const [supportClickCount, setSupportClickCount] = useState(0);
   const [showGuideModal, setShowGuideModal] = useState(false);
   const [showKycModal, setShowKycModal] = useState(false);
@@ -596,11 +600,11 @@ const App: React.FC = () => {
         setWithdrawalRequests(prev => [{ ...req, id: data.id }, ...prev]);
         setReferralBalance(prev => prev - req.amount); // Deduct locally immediately
       } else {
-        alert(data.error || "Failed to submit withdrawal");
+        setCustomAlert(data.error || "Failed to submit withdrawal");
       }
     } catch (err) {
       console.error("Failed to save withdrawal:", err);
-      alert("Failed to submit withdrawal");
+      setCustomAlert("Failed to submit withdrawal");
     }
   };
 
@@ -621,10 +625,11 @@ const App: React.FC = () => {
         }
         setWithdrawalRequests(prev => prev.map(r => r.id === id ? { ...r, status, rejectionReason: reason } : r));
       } else {
-        alert(data.error || "Failed to update status");
+        setCustomAlert(data.error || "Failed to update status");
       }
     } catch (err) {
       console.error("Failed to update status:", err);
+      setCustomAlert("Failed to update status");
     }
   };
 
@@ -709,7 +714,7 @@ const App: React.FC = () => {
     let interval: ReturnType<typeof setInterval> | undefined;
     if (currentView === AppView.HISTORY) {
       getHistory();
-      interval = setInterval(getHistory, 10000);
+      interval = setInterval(getHistory, 30000);
     }
     return () => {
       if (interval) clearInterval(interval);
@@ -1216,10 +1221,10 @@ const App: React.FC = () => {
         }
 
         return (
-          <div className="p-6 space-y-6 h-full overflow-y-auto pb-24">
+          <div className="p-4 sm:p-6 space-y-6 h-full overflow-y-auto pb-24 max-w-4xl mx-auto w-full">
             <div className="flex items-center justify-between mb-2">
               <div className="flex items-center gap-4">
-                <button onClick={() => setCurrentView(AppView.REFER)} className="p-2 bg-white/5 rounded-full">
+                <button onClick={() => setCurrentView(AppView.REFER)} className="p-2 bg-white/5 rounded-full hover:bg-white/10">
                   <ArrowDownRight className="w-5 h-5 rotate-135" />
                 </button>
                 <h2 className="text-xl font-black italic uppercase">Admin Dashboard</h2>
@@ -1231,86 +1236,151 @@ const App: React.FC = () => {
                 <LogOut className="w-5 h-5" />
               </button>
             </div>
-            
-            <div className="grid grid-cols-2 gap-3">
-              <div className="bg-white/5 border border-white/5 p-4 rounded-2xl">
-                <p className="text-[10px] font-black text-gray-500 uppercase mb-1">Pending</p>
-                <p className="text-2xl font-black text-yellow-500">
-                  {(withdrawalRequests || []).filter(r => r.status === 'pending').length}
-                </p>
-              </div>
-              <div className="bg-white/5 border border-white/5 p-4 rounded-2xl">
-                <p className="text-[10px] font-black text-gray-500 uppercase mb-1">Paid Total</p>
-                <p className="text-2xl font-black text-green-500">
-                  {(Array.isArray(withdrawalRequests) ? withdrawalRequests : []).filter(r => r.status === 'paid').reduce((acc, curr) => acc + curr.amount, 0).toFixed(getCurrencyConfig(account?.currency || 'USD').decimals)} {account?.currency || 'USD'}
-                </p>
-              </div>
-            </div>
-            
-            <div className="space-y-4">
-              <h3 className="text-sm font-black text-gray-500 uppercase px-2">Recent Requests</h3>
-              
-              {(withdrawalRequests || []).length === 0 ? (
-                <div className="flex flex-col items-center justify-center py-20 opacity-20">
-                  <Wallet className="w-16 h-16 mb-4" />
-                  <p className="font-black uppercase text-xs">No requests found</p>
-                </div>
-              ) : (
-                (Array.isArray(withdrawalRequests) ? withdrawalRequests : []).map(req => (
-                  <div key={req.id} className={`bg-white/5 border border-white/5 p-4 rounded-2xl space-y-3 ${req.status !== 'pending' ? 'opacity-50' : ''}`}>
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <p className="text-sm font-black text-white uppercase">{req.userId}</p>
-                        <p className="text-[10px] font-bold text-gray-500 uppercase">{format(req.timestamp, 'MMM dd, HH:mm')}</p>
-                      </div>
-                      <div className="text-right">
-                        <p className="text-lg font-black text-white">{req.amount.toFixed(getCurrencyConfig(account?.currency || 'USD').decimals)} {account?.currency || 'USD'}</p>
-                        <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
-                          req.status === 'pending' ? 'bg-yellow-500/20 text-yellow-500' :
-                          req.status === 'paid' ? 'bg-green-500/20 text-green-500' :
-                          'bg-red-500/20 text-red-500'
-                        }`}>
-                          {req.status}
-                        </span>
-                      </div>
-                    </div>
-                    
-                    <div className="bg-black/20 p-3 rounded-xl border border-white/5">
-                      <div className="flex items-center justify-between mb-1">
-                        <span className="text-[10px] font-bold text-gray-500 uppercase">Method</span>
-                        <span className="text-[10px] font-bold text-white uppercase">{req.method}</span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10px] font-bold text-gray-500 uppercase">Details</span>
-                        <span className="text-[10px] font-mono text-white break-all text-right max-w-[70%]">{req.details}</span>
-                      </div>
-                    </div>
 
-                    {req.status === 'pending' && (
-                      <div className="grid grid-cols-2 gap-2 pt-2">
-                        <button 
-                          onClick={() => {
-                            const reason = prompt('Enter rejection reason:');
-                            if (reason) {
-                              updateRequestStatus(req.id, 'rejected', reason);
-                            }
-                          }}
-                          className="py-2 bg-red-500/10 border border-red-500/20 rounded-xl text-[10px] font-black text-red-500 uppercase hover:bg-red-500/20"
-                        >
-                          Reject
-                        </button>
-                        <button 
-                          onClick={() => updateRequestStatus(req.id, 'paid')}
-                          className="py-2 bg-green-500/10 border border-green-500/20 rounded-xl text-[10px] font-black text-green-500 uppercase hover:bg-green-500/20"
-                        >
-                          Mark Paid
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ))
-              )}
+            <div className="grid grid-cols-2 gap-2 bg-white/5 p-1 rounded-2xl border border-white/10">
+              <button
+                onClick={() => setAdminTab('withdrawals')}
+                className={`py-2.5 rounded-xl text-xs font-black uppercase tracking-wider transition-colors ${
+                  adminTab === 'withdrawals'
+                    ? 'bg-red-600 text-white shadow-lg shadow-red-600/20'
+                    : 'text-gray-400 hover:text-white'
+                }`}
+              >
+                Withdrawals
+              </button>
+              <button
+                onClick={() => setAdminTab('partners')}
+                className={`py-2.5 rounded-xl text-xs font-black uppercase tracking-wider transition-colors ${
+                  adminTab === 'partners'
+                    ? 'bg-red-600 text-white shadow-lg shadow-red-600/20'
+                    : 'text-gray-400 hover:text-white'
+                }`}
+              >
+                Markup & Partners
+              </button>
             </div>
+
+            {adminTab === 'partners' ? (
+              <PartnerVerificationPanel />
+            ) : (
+              <>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="bg-white/5 border border-white/5 p-4 rounded-2xl">
+                    <p className="text-[10px] font-black text-gray-500 uppercase mb-1">Pending</p>
+                    <p className="text-2xl font-black text-yellow-500 tabular-nums">
+                      {(withdrawalRequests || []).filter(r => r.status === 'pending').length}
+                    </p>
+                  </div>
+                  <div className="bg-white/5 border border-white/5 p-4 rounded-2xl">
+                    <p className="text-[10px] font-black text-gray-500 uppercase mb-1">Paid Total</p>
+                    <p className="text-2xl font-black text-green-500 tabular-nums">
+                      {(Array.isArray(withdrawalRequests) ? withdrawalRequests : []).filter(r => r.status === 'paid').reduce((acc, curr) => acc + curr.amount, 0).toFixed(getCurrencyConfig(account?.currency || 'USD').decimals)} {account?.currency || 'USD'}
+                    </p>
+                  </div>
+                </div>
+                
+                <div className="space-y-4">
+                  <h3 className="text-sm font-black text-gray-500 uppercase px-2">Recent Requests</h3>
+                  
+                  {(withdrawalRequests || []).length === 0 ? (
+                    <div className="flex flex-col items-center justify-center py-20 opacity-20">
+                      <Wallet className="w-16 h-16 mb-4" />
+                      <p className="font-black uppercase text-xs">No requests found</p>
+                    </div>
+                  ) : (
+                    (Array.isArray(withdrawalRequests) ? withdrawalRequests : []).map(req => (
+                      <div key={req.id} className={`bg-white/5 border border-white/5 p-4 rounded-2xl space-y-3 ${req.status !== 'pending' ? 'opacity-50' : ''}`}>
+                        <div className="flex items-center justify-between">
+                          <div>
+                            <p className="text-sm font-black text-white uppercase">{req.userId}</p>
+                            <p className="text-[10px] font-bold text-gray-500 uppercase">{format(req.timestamp, 'MMM dd, HH:mm')}</p>
+                          </div>
+                          <div className="text-right">
+                            <p className="text-lg font-black text-white tabular-nums">{req.amount.toFixed(getCurrencyConfig(account?.currency || 'USD').decimals)} {account?.currency || 'USD'}</p>
+                            <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                              req.status === 'pending' ? 'bg-yellow-500/20 text-yellow-500' :
+                              req.status === 'paid' ? 'bg-green-500/20 text-green-500' :
+                              'bg-red-500/20 text-red-500'
+                            }`}>
+                              {req.status}
+                            </span>
+                          </div>
+                        </div>
+                        
+                        <div className="bg-black/20 p-3 rounded-xl border border-white/5">
+                          <div className="flex items-center justify-between mb-1">
+                            <span className="text-[10px] font-bold text-gray-500 uppercase">Method</span>
+                            <span className="text-[10px] font-bold text-white uppercase">{req.method}</span>
+                          </div>
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10px] font-bold text-gray-500 uppercase">Details</span>
+                            <span className="text-[10px] font-mono text-white break-all text-right max-w-[70%]">{req.details}</span>
+                          </div>
+                        </div>
+
+                        {req.status === 'pending' && (
+                          rejectingId === req.id ? (
+                            <div className="space-y-2 pt-2">
+                              <input
+                                type="text"
+                                value={rejectionReasonInput}
+                                onChange={(e) => setRejectionReasonInput(e.target.value)}
+                                placeholder="Enter rejection reason..."
+                                className="w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-red-500/60"
+                              />
+                              <div className="grid grid-cols-2 gap-2">
+                                <button
+                                  onClick={() => {
+                                    setRejectingId(null);
+                                    setRejectionReasonInput('');
+                                  }}
+                                  className="py-2 bg-white/5 border border-white/10 rounded-xl text-[10px] font-black text-gray-300 uppercase hover:bg-white/10"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    const trimmed = rejectionReasonInput.trim();
+                                    if (!trimmed) {
+                                      setCustomAlert('Please enter a rejection reason.');
+                                      return;
+                                    }
+                                    void updateRequestStatus(req.id, 'rejected', trimmed);
+                                    setRejectingId(null);
+                                    setRejectionReasonInput('');
+                                  }}
+                                  className="py-2 bg-red-600 rounded-xl text-[10px] font-black text-white uppercase hover:bg-red-500"
+                                >
+                                  Confirm Reject
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-2 gap-2 pt-2">
+                              <button 
+                                onClick={() => {
+                                  setRejectingId(req.id);
+                                  setRejectionReasonInput('');
+                                }}
+                                className="py-2 bg-red-500/10 border border-red-500/20 rounded-xl text-[10px] font-black text-red-500 uppercase hover:bg-red-500/20"
+                              >
+                                Reject
+                              </button>
+                              <button 
+                                onClick={() => void updateRequestStatus(req.id, 'paid')}
+                                className="py-2 bg-green-500/10 border border-green-500/20 rounded-xl text-[10px] font-black text-green-500 uppercase hover:bg-green-500/20"
+                              >
+                                Mark Paid
+                              </button>
+                            </div>
+                          )
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </>
+            )}
           </div>
         );
 
