@@ -30,4 +30,6 @@ services:
       - key: VITE_DERIV_UTM_CAMPAIGN
         sync: false
         optional: true
+      - key: VITE_DERIV_SITE_VERIFY
+        value: "30eabb032cf3bc9293c1d39581b4a2582258dca090443764821a0d7f7a3bafa3"
 

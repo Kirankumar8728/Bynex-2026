@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef, Suspense, lazy } from 'react';
 import { AppView, Timeframe, TradeType, WithdrawalRequest, canSellContract } from './types';
 import { getCurrencyConfig } from './constants';
-import { auth } from './firebase';
 import Navigation from './components/Navigation';
 import Sidebar from './components/Sidebar';
 import MarketSelector from './components/MarketSelector';
@@ -409,12 +408,10 @@ const App: React.FC = () => {
       }
 
       try {
-        const token = await auth.currentUser?.getIdToken();
         const res = await fetch('/api/process-trade', {
           method: 'POST',
           headers: { 
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
+            'Content-Type': 'application/json'
           },
           body: JSON.stringify({
             userId: account.loginid,

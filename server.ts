@@ -14,15 +14,12 @@ declare module 'express-session' {
 import { createServer as createViteServer } from "vite";
 import path from "path";
 import crypto from "crypto";
-import { fileURLToPath } from "url";
 import archiver from "archiver";
 import fs from "fs";
 
 import { analyzeMarketData } from "./services/technicalAnalysis.js";
 import { LocalDatabase, LocalSessionStore } from "./server/localDb.js";
 
-const _filename = typeof import.meta.url !== 'undefined' ? fileURLToPath(import.meta.url) : (typeof __filename !== 'undefined' ? __filename : '');
-const _dirname = typeof import.meta.url !== 'undefined' ? path.dirname(_filename) : (typeof __dirname !== 'undefined' ? __dirname : '');
 const rootDir = process.cwd();
 
 // ============================================================================

@@ -1,8 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { DERIV_WS_URL } from '../constants';
 import { DerivAccount, Market, Proposal, TradeHistory, TradeType, Timeframe, StatementTransaction, canSellContract } from '../types';
-import { db } from '../firebase';
-import { doc, setDoc, getDoc } from 'firebase/firestore';
 import {
   generateCodeVerifier,
   generateCodeChallenge,
