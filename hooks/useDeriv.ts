@@ -34,6 +34,30 @@ const getReconnectDelay = (attempt: number) => {
   return base + jitter;
 };
 
+const safeCloseSocket = (socket: WebSocket | null) => {
+  if (!socket) return;
+  socket.onopen = null;
+  socket.onmessage = null;
+  socket.onerror = null;
+  socket.onclose = null;
+  try {
+    if (socket.readyState === WebSocket.OPEN) {
+      socket.close(1000, 'Client disconnect');
+    } else if (socket.readyState === WebSocket.CONNECTING) {
+      // Wait for handshake completion so React StrictMode remounts do not trigger aborted-socket errors
+      socket.onopen = () => {
+        try {
+          socket.close(1000, 'Client disconnect');
+        } catch {
+          // ignore
+        }
+      };
+    }
+  } catch {
+    // ignore
+  }
+};
+
 // ============================================================================
 // Main Hook
 // ============================================================================
@@ -122,9 +146,11 @@ export const useDeriv = () => {
     publicWs.current = socket;
 
     socket.onopen = () => {
+      if (publicWs.current !== socket) return;
       if (import.meta.env.DEV) {
         console.log('Deriv Public WebSocket Connected');
       }
+      setError(null);
       setIsConnected(true);
       setIsReconnecting(false);
       
@@ -156,7 +182,13 @@ export const useDeriv = () => {
     };
 
     socket.onmessage = (msg) => {
-      const data = JSON.parse(msg.data);
+      if (publicWs.current !== socket) return;
+      let data: any;
+      try {
+        data = JSON.parse(msg.data);
+      } catch {
+        return;
+      }
       if (data.error) {
         console.warn('[Deriv WS] Notice:', data.error?.message || data.error);
         if (data.msg_type === 'proposal') {
@@ -222,19 +254,29 @@ export const useDeriv = () => {
       }
     };
 
-    socket.onerror = (error) => {
-      console.error('Deriv Public WebSocket Error:', error);
+    socket.onerror = () => {
+      if (publicWs.current !== socket) return;
+      // Browser WS error events only expose { isTrusted: true }; onclose carries the actual code/reason and triggers reconnect.
+      if (import.meta.env.DEV) {
+        console.warn(`[Deriv Public WS] Transient error (state: ${socket.readyState}); awaiting close/reconnect.`);
+      }
     };
 
     socket.onclose = (event) => {
+      if (publicWs.current !== socket) return;
+      publicWs.current = null;
       if (import.meta.env.DEV) {
         console.log(`Deriv Public WebSocket Closed (Code: ${event.code}, Reason: ${event.reason || 'None'}). Reconnecting...`);
       }
       if (pingIntervalPublic.current) clearInterval(pingIntervalPublic.current);
-      setError('Connection dropped. Reconnecting to Deriv...');
+      setIsReconnecting(true);
+      if (event.code !== 1000) {
+        setError('Connection dropped. Reconnecting to Deriv...');
+      }
       
+      const nextAttempt = event.wasClean && event.code === 1000 ? 0 : attempt + 1;
       const delay = getReconnectDelay(attempt);
-      publicReconnectTimeout.current = setTimeout(() => connectPublic(attempt + 1), delay);
+      publicReconnectTimeout.current = setTimeout(() => connectPublic(nextAttempt), delay);
     };
   }, []);
 
@@ -297,12 +339,21 @@ export const useDeriv = () => {
         setProposalTrigger(prev => prev + 1);
       };
 
-      socket.onerror = (error) => {
-        console.error('Deriv Auth WebSocket Error:', error);
+      socket.onerror = () => {
+        if (authWs.current !== socket) return;
+        if (import.meta.env.DEV) {
+          console.warn(`[Deriv Auth WS] Transient error (state: ${socket.readyState}); awaiting close/reconnect.`);
+        }
       };
 
       socket.onmessage = (msg) => {
-        const data = JSON.parse(msg.data);
+        if (authWs.current !== socket) return;
+        let data: any;
+        try {
+          data = JSON.parse(msg.data);
+        } catch {
+          return;
+        }
         if (import.meta.env.DEV) {
           console.log('[DEBUG AUTH] Received:', data.msg_type, data);
         }
@@ -615,12 +666,16 @@ export const useDeriv = () => {
       };
 
       socket.onclose = (event) => {
+        if (authWs.current !== socket) return;
+        authWs.current = null;
         if (import.meta.env.DEV) {
           console.log(`Deriv Auth WebSocket Closed (Code: ${event.code}, Reason: ${event.reason || 'None'}).`);
         }
         if (pingIntervalAuth.current) clearInterval(pingIntervalAuth.current);
         setIsReconnecting(true);
-        setError('Secure connection lost. Reconnecting...');
+        if (event.code !== 1000) {
+          setError('Secure connection lost. Reconnecting...');
+        }
         
         const memToken = getInMemoryToken();
         const token = memToken.accessToken;
@@ -764,29 +819,11 @@ export const useDeriv = () => {
       if (publicReconnectTimeout.current) clearTimeout(publicReconnectTimeout.current);
       if (authReconnectTimeout.current) clearTimeout(authReconnectTimeout.current);
       
-      // Close only if in a safe state to avoid "closed before established" warning
-      // but still null out handlers to prevent memory leaks/state updates
-      if (publicWs.current) {
-        publicWs.current.onopen = null;
-        publicWs.current.onmessage = null;
-        publicWs.current.onerror = null;
-        publicWs.current.onclose = null;
-        if (publicWs.current.readyState === WebSocket.OPEN || publicWs.current.readyState === WebSocket.CONNECTING) {
-          publicWs.current.close();
-        }
-        publicWs.current = null;
-      }
+      safeCloseSocket(publicWs.current);
+      publicWs.current = null;
       
-      if (authWs.current) {
-        authWs.current.onopen = null;
-        authWs.current.onmessage = null;
-        authWs.current.onerror = null;
-        authWs.current.onclose = null;
-        if (authWs.current.readyState === WebSocket.OPEN || authWs.current.readyState === WebSocket.CONNECTING) {
-          authWs.current.close();
-        }
-        authWs.current = null;
-      }
+      safeCloseSocket(authWs.current);
+      authWs.current = null;
     };
   }, [connectPublic, initAuth]);
 

@@ -4,15 +4,13 @@ const envClientId = (import.meta.env.VITE_DERIV_CLIENT_ID || '').trim();
 const envAppId = (import.meta.env.VITE_DERIV_APP_ID || '').trim();
 
 // Per Deriv OAuth docs, Deriv-App-ID and OAuth client_id are the same application identifier.
-export const OAUTH_CLIENT_ID = envClientId || envAppId || '32FjINZV8sXfdKQcVvnZf';
+export const OAUTH_CLIENT_ID = envClientId || envAppId || '33xFQTNLPkYu8CHmWGiE2';
 export const NEW_APP_ID = envAppId || envClientId || OAUTH_CLIENT_ID;
 
 // Per https://developers.deriv.com/docs/intro/oauth/ — four equivalent tracking token aliases.
 const PARTNER_PARAM_NAMES = ['t', 'affiliate_token', 'sidi', 'ca'] as const;
 type PartnerParamName = (typeof PARTNER_PARAM_NAMES)[number];
 
-const DEFAULT_REFERRAL_LINK = 'https://t.deriv.link?t=77WSLTRXT6ZZ';
-const ENV_REFERRAL_LINK = (import.meta.env.VITE_DERIV_REFERRAL_LINK || '').trim();
 const ENV_AFFILIATE_ID = (import.meta.env.VITE_DERIV_AFFILIATE_ID || '').trim();
 const ENV_UTM_CAMPAIGN = (
   import.meta.env.VITE_DERIV_UTM_CAMPAIGN ||
@@ -22,33 +20,15 @@ const ENV_UTM_CAMPAIGN = (
 const ENV_UTM_SOURCE = (import.meta.env.VITE_DERIV_UTM_SOURCE || '').trim();
 
 /**
- * Extracts a single official Deriv partner attribution parameter from a referral link or env vars.
+ * Resolves a single official Deriv partner attribution parameter from VITE_DERIV_AFFILIATE_ID.
  * Per Deriv OAuth docs, send only ONE of: t, affiliate_token, sidi, or ca.
  */
 export const getPartnerAttribution = (): { param: PartnerParamName; value: string } => {
-  const linkCandidate = ENV_REFERRAL_LINK || (!ENV_AFFILIATE_ID ? DEFAULT_REFERRAL_LINK : '');
-
-  if (linkCandidate) {
-    try {
-      const parsed = new URL(linkCandidate);
-      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-        for (const name of PARTNER_PARAM_NAMES) {
-          const val = parsed.searchParams.get(name)?.trim();
-          if (val) {
-            return { param: name, value: val };
-          }
-        }
-      }
-    } catch {
-      // Fall through to explicit affiliate ID env var
-    }
-  }
-
   if (ENV_AFFILIATE_ID) {
     return { param: 't', value: ENV_AFFILIATE_ID };
   }
 
-  return { param: 't', value: '77WSLTRXT6ZZ' };
+  return { param: 't', value: '5ED26KT6JD4S' };
 };
 
 export const OAUTH_SCOPE = (
@@ -466,8 +446,10 @@ export const generateAuthUrl = (params: {
       searchParams.set(partner.param, partner.value);
     }
 
-    searchParams.set('utm_medium', 'affiliate');
-    searchParams.set('utm_source', ENV_UTM_SOURCE || partner.value || 'Bynex');
+    if (ENV_UTM_SOURCE) {
+      searchParams.set('utm_medium', 'affiliate');
+      searchParams.set('utm_source', ENV_UTM_SOURCE);
+    }
 
     // Preserve user-to-user Bynex referral code in utm_campaign for analytics while keeping internal 2% commission in localStorage
     const storedRef = typeof window !== 'undefined'

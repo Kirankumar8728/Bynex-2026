@@ -25,6 +25,7 @@ import FloatingTradeButton from './components/FloatingTradeButton';
 import { P2PView } from './components/P2PView';
 import { CashierHub } from './components/CashierHub';
 import { PartnerVerificationPanel } from './components/PartnerVerificationPanel';
+import { AnimatedNumber } from './components/AnimatedNumber';
 
 const TradingChart = lazy(() => import('./components/TradingChart'));
 import { 
@@ -856,7 +857,14 @@ const App: React.FC = () => {
                         </div>
                         <div className="text-right flex flex-col items-end gap-1">
                           <p className={`text-sm font-black ${Number(pos.profit) >= 0 ? 'text-green-500' : 'text-red-500'}`}>
-                            {Number(pos.profit) >= 0 ? '+' : ''}{Number(pos.profit || 0).toFixed(getCurrencyConfig(account?.currency || 'USD').decimals)} {account?.currency}
+                            <AnimatedNumber
+                              value={Number(pos.profit || 0)}
+                              decimals={getCurrencyConfig(account?.currency || 'USD').decimals}
+                              showSign
+                              suffix={account?.currency ? ` ${account.currency}` : ''}
+                              flashOnChange
+                              springConfig={{ stiffness: 190, damping: 24, mass: 0.45 }}
+                            />
                           </p>
                           <p className="text-[10px] font-bold text-yellow-500 uppercase">
                             {pos.date_expiry ? `${formatTimeLeft(Math.max(0, Math.floor(pos.date_expiry - now / 1000)))} left` : 'RUNNING'}
@@ -1405,7 +1413,14 @@ const App: React.FC = () => {
             <div className="grid grid-cols-2 gap-3">
               <div className="bg-white/5 border border-white/5 p-4 rounded-2xl text-center">
                 <p className="text-[10px] font-black text-gray-500 uppercase mb-1">Your Earnings</p>
-                <p className="text-2xl font-black text-red-500">{referralBalance.toFixed(getCurrencyConfig(account?.currency || 'USD').decimals)} {account?.currency || 'USD'}</p>
+                <p className="text-2xl font-black text-red-500">
+                  <AnimatedNumber
+                    value={referralBalance}
+                    decimals={getCurrencyConfig(account?.currency || 'USD').decimals}
+                    suffix={` ${account?.currency || 'USD'}`}
+                    flashOnChange
+                  />
+                </p>
               </div>
               <div className="bg-white/5 border border-white/5 p-4 rounded-2xl text-center">
                 <p className="text-[10px] font-black text-gray-500 uppercase mb-1">Total Referrals</p>
@@ -1747,7 +1762,12 @@ const App: React.FC = () => {
                       <div>
                         <p className="text-[10px] font-black text-gray-500 uppercase">Wallet Balance</p>
                         <p className="text-xs font-mono font-black text-emerald-400 mt-0.5">
-                          {Number(account.balance).toFixed(2)} {account.currency || 'USD'}
+                          <AnimatedNumber
+                            value={Number(account.balance || 0)}
+                            decimals={getCurrencyConfig(account.currency || 'USD').decimals}
+                            suffix={` ${account.currency || 'USD'}`}
+                            flashOnChange
+                          />
                         </p>
                       </div>
                       {account.is_virtual && (
@@ -1820,7 +1840,14 @@ const App: React.FC = () => {
               <div className="p-6 bg-white/5 border border-white/10 rounded-[2rem]">
                 <h3 className="text-sm font-black uppercase mb-4">Refer and Earn</h3>
                 <p className="text-xs text-gray-400 mb-4">Earn 2% commission on every real trade made by your referrals.</p>
-                <div className="text-2xl font-black text-white">{referralBalance.toFixed(getCurrencyConfig(account?.currency || 'USD').decimals)} {account?.currency || 'USD'}</div>
+                <div className="text-2xl font-black text-white">
+                  <AnimatedNumber
+                    value={referralBalance}
+                    decimals={getCurrencyConfig(account?.currency || 'USD').decimals}
+                    suffix={` ${account?.currency || 'USD'}`}
+                    flashOnChange
+                  />
+                </div>
               </div>
             )}
 
@@ -2441,7 +2468,16 @@ const App: React.FC = () => {
             <div onClick={() => setShowAccountMenu(true)} className="flex items-center gap-3 cursor-pointer group bg-white/[0.02] hover:bg-white/[0.04] px-3.5 py-1.5 rounded-xl border border-white/5 hover:border-red-500/20 transition-all shadow-inner">
               <div className="flex flex-col items-end">
                 <span className="text-xs font-mono font-extrabold tabular-nums group-hover:text-red-500 transition-colors">
-                  {account ? `${Number(account.balance).toFixed(getCurrencyConfig(account.currency).decimals)} ${account.currency}` : '0.00 USD'}
+                  {account ? (
+                    <AnimatedNumber
+                      value={Number(account.balance || 0)}
+                      decimals={getCurrencyConfig(account.currency).decimals}
+                      suffix={` ${account.currency}`}
+                      flashOnChange
+                    />
+                  ) : (
+                    '0.00 USD'
+                  )}
                 </span>
                 <span className="text-[7.5px] font-black text-gray-400 uppercase tracking-wider leading-none mt-0.5">
                   {account ? (account.is_virtual ? 'Virtual Wallet' : 'Real Wallet') : 'Guest Mode'}

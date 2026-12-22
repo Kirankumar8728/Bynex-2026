@@ -22,12 +22,11 @@ services:
         value: "trade account_manage"
       - key: VITE_REDIRECT_URI
         value: "https://bynex-trader-i2we.onrender.com/callback"
-      - key: VITE_DERIV_REFERRAL_LINK
-        value: "https://t.deriv.link?t=77WSLTRXT6ZZ"
       - key: VITE_DERIV_AFFILIATE_ID
-        value: "77WSLTRXT6ZZ"
+        value: "5ED26KT6JD4S"
       - key: VITE_DERIV_UTM_SOURCE
-        value: "77WSLTRXT6ZZ"
+        sync: false
+        optional: true
       - key: VITE_DERIV_UTM_CAMPAIGN
         sync: false
         optional: true

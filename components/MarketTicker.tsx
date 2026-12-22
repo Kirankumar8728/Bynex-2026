@@ -63,9 +63,29 @@ const MarketTicker: React.FC = () => {
       }
     };
 
+    const socket = ws.current;
+    socket.onerror = () => {
+      // Transient handshake errors are expected if unmounted or briefly offline; suppress opaque Event noise.
+    };
+
     return () => {
       if (pingInterval) clearInterval(pingInterval);
-      ws.current?.close();
+      if (!socket) return;
+      socket.onopen = null;
+      socket.onmessage = null;
+      socket.onerror = null;
+      socket.onclose = null;
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.close(1000, 'Ticker unmounted');
+      } else if (socket.readyState === WebSocket.CONNECTING) {
+        socket.onopen = () => {
+          try {
+            socket.close(1000, 'Ticker unmounted');
+          } catch {
+            // ignore
+          }
+        };
+      }
     };
   }, []);
 

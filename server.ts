@@ -16,7 +16,6 @@ import path from "path";
 import crypto from "crypto";
 import { fileURLToPath } from "url";
 import archiver from "archiver";
-import { GoogleGenAI, Type } from "@google/genai";
 import fs from "fs";
 
 import { analyzeMarketData } from "./services/technicalAnalysis.js";
@@ -25,54 +24,6 @@ import { LocalDatabase, LocalSessionStore } from "./server/localDb.js";
 const _filename = typeof import.meta.url !== 'undefined' ? fileURLToPath(import.meta.url) : (typeof __filename !== 'undefined' ? __filename : '');
 const _dirname = typeof import.meta.url !== 'undefined' ? path.dirname(_filename) : (typeof __dirname !== 'undefined' ? __dirname : '');
 const rootDir = process.cwd();
-
-// ============================================================================
-// AI Icon Generation
-// ============================================================================
-async function ensureAppIcon() {
-  const iconPath = path.join(rootDir, "public", "app-icon.png");
-  if (fs.existsSync(iconPath)) return;
-
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return;
-
-  try {
-    const ai = new GoogleGenAI({ apiKey });
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.1-flash-lite-image',
-      contents: {
-        parts: [{ text: "A professional, modern app icon for a trading application named 'Bynex Trader'. The icon should feature a sleek, stylized 'B' integrated with a rising candlestick chart. Color palette: Deep Navy Blue, Emerald Green, and crisp White. Minimalist, high-tech, premium feel. 1024x1024 resolution." }],
-      },
-      config: {
-        imageConfig: { aspectRatio: "1:1", imageSize: "1K" },
-      },
-    });
-
-    const candidates = response.candidates;
-    if (!candidates || candidates.length === 0 || !candidates[0].content) return;
-
-    const parts = candidates[0].content.parts;
-    if (!parts) return;
-
-    for (const part of parts) {
-      if (part.inlineData && part.inlineData.data) {
-        const buffer = Buffer.from(part.inlineData.data, 'base64');
-        const publicDir = path.join(rootDir, "public");
-        if (!fs.existsSync(publicDir)) {
-          fs.mkdirSync(publicDir);
-        }
-        fs.writeFileSync(iconPath, buffer);
-        console.log("App icon generated successfully");
-      }
-    }
-  } catch (error: any) {
-    if (error.message && (error.message.includes("API key not valid") || error.message.includes("400"))) {
-      console.warn("Skipping app icon generation due to invalid API key.");
-    } else {
-      console.error("Failed to generate app icon:", error);
-    }
-  }
-}
 
 // ============================================================================
 // Local Hostinger Database & Session Store (No external DB required)
@@ -88,7 +39,6 @@ const sessionStore = new LocalSessionStore(dataDir, 24 * 60 * 60 * 1000);
 // Express Application & API Routes
 // ============================================================================
 async function startServer() {
-  await ensureAppIcon();
   const app = express();
   app.set('trust proxy', 1);
   const isProduction = process.env.NODE_ENV === 'production';
@@ -154,7 +104,7 @@ async function startServer() {
     const OAUTH_CLIENT_ID = (
       process.env.VITE_DERIV_CLIENT_ID ||
       process.env.VITE_DERIV_APP_ID ||
-      '32FjINZV8sXfdKQcVvnZf'
+      '33xFQTNLPkYu8CHmWGiE2'
     ).trim();
     
     // 1. Validation
@@ -393,7 +343,7 @@ async function startServer() {
     const envAppId = (process.env.VITE_DERIV_APP_ID || '').trim();
     const envClientId = (process.env.VITE_DERIV_CLIENT_ID || '').trim();
     const appStr = appId !== undefined && appId !== null ? String(appId).trim() : '';
-    const ALLOWED_APP_IDS = [envAppId, envClientId, '32FjINZV8sXfdKQcVvnZf', '111810'].filter(Boolean);
+    const ALLOWED_APP_IDS = [envAppId, envClientId, '33xFQTNLPkYu8CHmWGiE2', '32FjINZV8sXfdKQcVvnZf', '111810'].filter(Boolean);
     if (!appStr || !ALLOWED_APP_IDS.includes(appStr)) {
       return res.json({ success: false, reason: "External trade ignored" });
     }

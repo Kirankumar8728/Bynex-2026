@@ -2,6 +2,7 @@ import React from 'react';
 import { DerivAccount } from '../types';
 import { User, Wallet, RefreshCw } from 'lucide-react';
 import { getCurrencyConfig } from '../constants';
+import { AnimatedNumber } from './AnimatedNumber';
 
 interface MobileHeaderProps {
   account: DerivAccount | null;
@@ -52,8 +53,12 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
             >
               <div className="flex flex-col items-end">
                 <span className="text-[10px] font-mono font-black text-white tabular-nums leading-none flex items-center gap-1">
-                  {Number(account.balance).toFixed(getCurrencyConfig(account.currency).decimals)}{' '}
-                  {account.currency}
+                  <AnimatedNumber
+                    value={Number(account.balance || 0)}
+                    decimals={getCurrencyConfig(account.currency).decimals}
+                    suffix={` ${account.currency}`}
+                    flashOnChange
+                  />
                 </span>
                 <span className="text-[7px] font-black text-gray-500 uppercase mt-0.5 leading-none">
                   {account.is_virtual ? 'Demo' : 'Real'}

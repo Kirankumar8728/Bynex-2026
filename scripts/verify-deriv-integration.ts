@@ -22,8 +22,8 @@ interface CheckResult {
 const PARTNER_PARAM_NAMES = ['t', 'affiliate_token', 'sidi', 'ca'] as const;
 const DERIV_AUTH_URL = 'https://auth.deriv.com/oauth2/auth';
 const DERIV_API_BASE = 'https://api.derivws.com';
-const DEFAULT_CLIENT_ID = '32FjINZV8sXfdKQcVvnZf';
-const DEFAULT_REFERRAL_LINK = 'https://t.deriv.link?t=77WSLTRXT6ZZ';
+const DEFAULT_CLIENT_ID = '33xFQTNLPkYu8CHmWGiE2';
+const DEFAULT_AFFILIATE_ID = '5ED26KT6JD4S';
 const DEFAULT_SCOPE = 'trade account_manage';
 const DEFAULT_REDIRECT_URI = 'https://bynex-trader-i2we.onrender.com/callback';
 
@@ -106,27 +106,12 @@ const generateState = (length = 32): string => {
 // Partner attribution extractor (mirrors src/services/derivApiService.ts)
 // ----------------------------------------------------------------------------
 const resolvePartnerAttribution = (
-  referralLink: string,
   affiliateId: string
 ): { param: (typeof PARTNER_PARAM_NAMES)[number]; value: string } => {
-  const candidate = referralLink || (!affiliateId ? DEFAULT_REFERRAL_LINK : '');
-  if (candidate) {
-    try {
-      const parsed = new URL(candidate);
-      for (const name of PARTNER_PARAM_NAMES) {
-        const val = parsed.searchParams.get(name)?.trim();
-        if (val) {
-          return { param: name, value: val };
-        }
-      }
-    } catch {
-      // fall through
-    }
-  }
   if (affiliateId) {
     return { param: 't', value: affiliateId };
   }
-  return { param: 't', value: '77WSLTRXT6ZZ' };
+  return { param: 't', value: DEFAULT_AFFILIATE_ID };
 };
 
 // ----------------------------------------------------------------------------
@@ -203,16 +188,10 @@ async function main() {
     DEFAULT_REDIRECT_URI
   ).trim();
 
-  const referralLink = (
-    flags['referral-link'] ||
-    process.env.VITE_DERIV_REFERRAL_LINK ||
-    DEFAULT_REFERRAL_LINK
-  ).trim();
-
   const affiliateId = (
     flags['affiliate-id'] ||
     process.env.VITE_DERIV_AFFILIATE_ID ||
-    ''
+    DEFAULT_AFFILIATE_ID
   ).trim();
 
   const baseUrl = (
@@ -229,7 +208,7 @@ async function main() {
   const authCode = (flags.code || '').trim();
   const authVerifier = (flags.verifier || '').trim();
 
-  const partner = resolvePartnerAttribution(referralLink, affiliateId);
+  const partner = resolvePartnerAttribution(affiliateId);
 
   console.log('=== Deriv OAuth PKCE & Client-Tagging Integration Verification ===');
   console.log(`Target Server : ${baseUrl}`);
@@ -267,8 +246,6 @@ async function main() {
     if (action === 'signup') {
       params.set('prompt', 'registration');
       params.set(partner.param, partner.value);
-      params.set('utm_medium', 'affiliate');
-      params.set('utm_source', partner.value);
     }
     u.search = params.toString();
     return u;
@@ -286,7 +263,6 @@ async function main() {
     const presentAliases = PARTNER_PARAM_NAMES.filter((p) => sp.has(p));
     assert(presentAliases.length === 1, `Expected exactly 1 partner param, found: ${presentAliases.join(', ')}`);
     assert(sp.get(presentAliases[0]) === partner.value, `Partner param value mismatch`);
-    assert(sp.get('utm_medium') === 'affiliate', 'utm_medium must be affiliate');
     return { detail: `single alias ${presentAliases[0]}=${partner.value}, prompt=registration` };
   });
 
@@ -298,9 +274,10 @@ async function main() {
     return { detail: `HTTP ${res.status} (${body.trim().slice(0, 40)})` };
   });
 
-  // 4. Referral link two-hop redirect verification (t.deriv.link -> api-core -> home.deriv.com/dashboard/signup)
-  await runCheck('Partner referral link redirect chain', async () => {
-    const hop1 = await fetchWithTimeout(referralLink, { redirect: 'manual' });
+  // 4. Partner tracking token two-hop redirect verification (t.deriv.link -> api-core -> home.deriv.com/dashboard/signup)
+  await runCheck('Partner tracking redirect chain', async () => {
+    const trackingUrl = `https://t.deriv.link?${partner.param}=${encodeURIComponent(partner.value)}`;
+    const hop1 = await fetchWithTimeout(trackingUrl, { redirect: 'manual' });
     assert([301, 302, 307, 308].includes(hop1.status), `Hop 1 expected redirect, got HTTP ${hop1.status}`);
     const loc1 = hop1.headers.get('location') || '';
     assert(loc1.includes('api-core.deriv.com'), `Unexpected hop 1 location: ${loc1}`);

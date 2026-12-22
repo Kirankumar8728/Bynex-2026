@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { AnimatedNumber } from './AnimatedNumber';
 import { 
   Wallet as WalletIcon, 
   RefreshCw, 
@@ -259,7 +260,12 @@ export const DerivWalletsView: React.FC<DerivWalletsViewProps> = ({ setCustomAle
                           </div>
                           <div className="text-right">
                             <span className="text-base font-bold text-white font-mono">
-                              {Number(bal.balance).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                              <AnimatedNumber
+                                value={Number(bal.balance || 0)}
+                                decimals={2}
+                                useGrouping
+                                flashOnChange
+                              />
                             </span>
                             <span className="text-[10px] text-gray-400 block">{currency}</span>
                           </div>
@@ -280,7 +286,12 @@ export const DerivWalletsView: React.FC<DerivWalletsViewProps> = ({ setCustomAle
                         </div>
                         <div className="text-right">
                           <span className="text-base font-extrabold text-emerald-400 font-mono">
-                            {Number(wallet.total_balance.approximate_total_balance).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                            <AnimatedNumber
+                              value={Number(wallet.total_balance.approximate_total_balance || 0)}
+                              decimals={2}
+                              useGrouping
+                              flashOnChange
+                            />
                           </span>
                           <span className="text-[10px] text-emerald-400/70 block">
                             {wallet.total_balance.converted_to}
