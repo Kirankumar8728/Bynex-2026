@@ -263,6 +263,9 @@ const App: React.FC = () => {
   const [supportClickCount, setSupportClickCount] = useState(0);
   const [showGuideModal, setShowGuideModal] = useState(false);
   const [showKycModal, setShowKycModal] = useState(false);
+  const [isCreatingRealAccount, setIsCreatingRealAccount] = useState(false);
+  const [isSyncingAccounts, setIsSyncingAccounts] = useState(false);
+  const [dismissedRealBanner, setDismissedRealBanner] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     const saved = localStorage.getItem('theme');
     if (saved) return saved as 'light' | 'dark';
@@ -311,9 +314,21 @@ const App: React.FC = () => {
     proposalTrigger,
     clearError,
     resetBalance,
+    createNewRealAccount,
+    refreshAccounts,
+    markKycConfirmed,
     setOnTradeExecuted,
     setOnTradeClosed
   } = useDeriv();
+
+  const isKycVerified = useMemo(() => {
+    if (!account) return false;
+    if (account.is_virtual) return true;
+    return (
+      accountStatus?.authentication?.identity?.status === 'verified' ||
+      localStorage.getItem(`deriv_kyc_confirmed_${account.loginid}`) === 'true'
+    );
+  }, [account, accountStatus]);
 
   useEffect(() => {
     if (success) {
@@ -490,8 +505,7 @@ const App: React.FC = () => {
       return;
     }
 
-    const isVerified = accountStatus?.authentication?.identity?.status === 'verified';
-    if (isVerified) {
+    if (isKycVerified) {
       setShowKycModal(false);
       return;
     }
@@ -512,15 +526,14 @@ const App: React.FC = () => {
 
     // Set interval for every 30 minutes
     const interval = setInterval(() => {
-      const currentVerified = accountStatus?.authentication?.identity?.status === 'verified';
-      if (!currentVerified && account && !account.is_virtual) {
+      if (!isKycVerified && account && !account.is_virtual) {
         setShowKycModal(true);
         localStorage.setItem('kyc_popup_last_shown', String(Date.now()));
       }
     }, THIRTY_MINS);
 
     return () => clearInterval(interval);
-  }, [account, accountStatus]);
+  }, [account, isKycVerified]);
 
 
 
@@ -586,7 +599,7 @@ const App: React.FC = () => {
     };
   }, []);
 
-  const saveWithdrawalRequest = async (req: WithdrawalRequest) => {
+  const saveWithdrawalRequest = async (req: WithdrawalRequest): Promise<boolean> => {
     try {
       const res = await fetch('/api/w-requests', {
         method: 'POST',
@@ -594,15 +607,18 @@ const App: React.FC = () => {
         body: JSON.stringify(req)
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         setWithdrawalRequests(prev => [{ ...req, id: data.id }, ...prev]);
-        setReferralBalance(prev => prev - req.amount); // Deduct locally immediately
+        setReferralBalance(prev => Math.max(0, Number((prev - req.amount).toFixed(2))));
+        return true;
       } else {
-        setCustomAlert(data.error || "Failed to submit withdrawal");
+        setCustomAlert(data.error || 'Failed to submit withdrawal request.');
+        return false;
       }
     } catch (err) {
-      console.error("Failed to save withdrawal:", err);
-      setCustomAlert("Failed to submit withdrawal");
+      console.error('Failed to save withdrawal:', err);
+      setCustomAlert('Network error submitting withdrawal request.');
+      return false;
     }
   };
 
@@ -699,6 +715,58 @@ const App: React.FC = () => {
   const realAccount = availableAccounts.find(acc => !acc.is_virtual && acc.currency === 'USD') || availableAccounts.find(acc => !acc.is_virtual);
   const referralLink = realAccount ? (typeof window !== 'undefined' && window.location.origin ? `${window.location.origin}/?startapp=${realAccount.loginid}` : `https://t.me/bynextraderreferbot/refer?startapp=${realAccount.loginid}`) : 'Real Account Required';
 
+  const handleSyncAccounts = useCallback(async () => {
+    if (!account) return;
+    setIsSyncingAccounts(true);
+    try {
+      const list = await refreshAccounts();
+      const foundReal = list.find(a => !a.is_virtual);
+      if (foundReal && account.is_virtual) {
+        setCustomAlert(`Real account (${foundReal.loginid}) synced! Tap it in your Account Menu or banner to switch.`);
+      } else {
+        setCustomAlert(`Synced ${list.length} Deriv account(s).`);
+      }
+    } catch (e: unknown) {
+      setCustomAlert(e instanceof Error ? e.message : 'Unable to sync accounts right now.');
+    } finally {
+      setIsSyncingAccounts(false);
+    }
+  }, [account, refreshAccounts]);
+
+  const handleCreateOrOpenRealAccount = useCallback(async () => {
+    if (!account) {
+      setShowLoginModal(true);
+      return;
+    }
+    if (realAccount) {
+      await switchAccount(realAccount.loginid);
+      setShowAccountMenu(false);
+      setShowDemoWarning(false);
+      return;
+    }
+    setIsCreatingRealAccount(true);
+    try {
+      await createNewRealAccount('USD');
+      setShowAccountMenu(false);
+      setShowDemoWarning(false);
+      setCustomAlert('Your Real USD Account is ready! Complete KYC verification to unlock full deposits & withdrawals.');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      // If Deriv requires profile details before API real account creation, guide user cleanly to official portal
+      setShowDemoWarning(false);
+      setCustomAlert(
+        `${msg ? `${msg}. ` : ''}Complete your Real Account registration on Deriv Dashboard (opening in a new tab), then return and tap "Sync Accounts".`
+      );
+      const link = document.createElement('a');
+      link.href = 'https://home.deriv.com/dashboard';
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.click();
+    } finally {
+      setIsCreatingRealAccount(false);
+    }
+  }, [account, realAccount, switchAccount, createNewRealAccount]);
+
   const copyReferralLink = () => {
     if (!realAccount) return;
     navigator.clipboard.writeText(referralLink);
@@ -710,14 +778,14 @@ const App: React.FC = () => {
 
   useEffect(() => {
     let interval: ReturnType<typeof setInterval> | undefined;
-    if (currentView === AppView.HISTORY) {
+    if (currentView === AppView.HISTORY && isConnected && account) {
       getHistory();
-      interval = setInterval(getHistory, 30000);
+      interval = setInterval(getHistory, 60000);
     }
     return () => {
       if (interval) clearInterval(interval);
     };
-  }, [currentView, getHistory]);
+  }, [currentView, isConnected, account, getHistory]);
 
   const renderContent = () => {
     const formatTimeLeft = (seconds: number) => {
@@ -739,9 +807,9 @@ const App: React.FC = () => {
     switch (currentView) {
       case AppView.TRADE:
         return (
-          <div className="relative h-full w-full flex flex-row bg-[#0b0e14] overflow-hidden">
-            {/* Left side: Dominant full-height Trading Chart */}
-            <div className="flex-1 h-full flex flex-col min-w-0 relative bg-[#07090e]">
+          <div className="relative h-full w-full flex flex-col lg:flex-row bg-[#0b0e14] overflow-hidden">
+            {/* Left/Top side: Dominant responsive Trading Chart */}
+            <div className="flex-1 min-h-[260px] lg:h-full flex flex-col min-w-0 relative bg-[#07090e]">
               <ErrorBoundary>
                 <Suspense fallback={<div className="flex h-full w-full items-center justify-center text-muted-foreground bg-[#07090e] rounded-lg">Loading Chart Engine...</div>}>
                   <TradingChart 
@@ -757,8 +825,8 @@ const App: React.FC = () => {
               </ErrorBoundary>
             </div>
 
-            {/* Right side: Sleek sidebar Trade execution panel */}
-            <div className="w-[340px] xl:w-[370px] border-l border-white/5 bg-[#0b0e14] h-full flex flex-col p-4 overflow-y-auto no-scrollbar flex-shrink-0 z-10 justify-between gap-4">
+            {/* Right/Bottom side: Responsive Trade execution panel */}
+            <div className="w-full lg:w-[330px] xl:w-[360px] border-t lg:border-t-0 lg:border-l border-white/5 bg-[#0b0e14] max-h-[42vh] lg:max-h-none lg:h-full flex flex-col p-3 sm:p-4 overflow-y-auto no-scrollbar flex-shrink-0 z-10 justify-between gap-4">
               <div className="space-y-4">
                 <div className="flex items-center justify-between border-b border-white/5 pb-2">
                   <span className="text-[10px] font-black uppercase tracking-widest text-red-500">Order Execution</span>
@@ -1131,29 +1199,48 @@ const App: React.FC = () => {
               <button 
                 disabled={isWithdrawing || referralBalance < 10 || !withdrawForm.amount || parseFloat(withdrawForm.amount) < 10 || parseFloat(withdrawForm.amount) > referralBalance}
                 onClick={async () => {
+                  const parsedAmount = parseFloat(withdrawForm.amount);
+                  if (!withdrawForm.name.trim()) {
+                    setCustomAlert('Please enter your full name.');
+                    return;
+                  }
+                  if (withdrawMethod === 'upi' && !withdrawForm.upi.trim()) {
+                    setCustomAlert('Please enter a valid UPI ID or PhonePe number.');
+                    return;
+                  }
+                  if (withdrawMethod === 'bank' && (!withdrawForm.bankAcc.trim() || !withdrawForm.bankIfsc.trim())) {
+                    setCustomAlert('Please enter both Bank Account Number and IFSC Code.');
+                    return;
+                  }
+                  if (withdrawMethod === 'crypto' && (!withdrawForm.cryptoAddr.trim() || !withdrawForm.cryptoNetwork)) {
+                    setCustomAlert('Please enter your Crypto Wallet Address and select a network.');
+                    return;
+                  }
+                  if (withdrawMethod === 'paypal' && !withdrawForm.paypalEmail.trim()) {
+                    setCustomAlert('Please enter your PayPal email address.');
+                    return;
+                  }
+
                   setIsWithdrawing(true);
-                  // Simulate API call
-                  await new Promise(resolve => setTimeout(resolve, 2000));
-                  setCustomAlert('Withdrawal request submitted successfully! Our team will process it within 24 hours.');
-                  setReferralBalance(prev => prev - parseFloat(withdrawForm.amount));
-                  
-                  // Save Request
                   const newRequest: WithdrawalRequest = {
-                    id: Math.random().toString(36).substr(2, 9),
+                    id: Math.random().toString(36).slice(2, 11),
                     userId: account?.loginid || 'guest',
-                    amount: parseFloat(withdrawForm.amount),
+                    amount: parsedAmount,
                     method: withdrawMethod,
-                    details: withdrawMethod === 'upi' ? withdrawForm.upi : 
-                             withdrawMethod === 'bank' ? `${withdrawForm.bankAcc} (${withdrawForm.bankIfsc})` :
-                             withdrawMethod === 'crypto' ? `${withdrawForm.cryptoAddr} (${withdrawForm.cryptoNetwork})` :
-                             withdrawForm.paypalEmail,
+                    details: withdrawMethod === 'upi' ? withdrawForm.upi.trim() : 
+                             withdrawMethod === 'bank' ? `${withdrawForm.bankAcc.trim()} (${withdrawForm.bankIfsc.trim()})${withdrawForm.bankRemarks.trim() ? ` - ${withdrawForm.bankRemarks.trim()}` : ''}` :
+                             withdrawMethod === 'crypto' ? `${withdrawForm.cryptoAddr.trim()} (${withdrawForm.cryptoNetwork})` :
+                             withdrawForm.paypalEmail.trim(),
                     status: 'pending',
                     timestamp: Date.now()
                   };
-                  saveWithdrawalRequest(newRequest);
-                  
+                  const ok = await saveWithdrawalRequest(newRequest);
                   setIsWithdrawing(false);
-                  setCurrentView(AppView.REFER);
+                  if (ok) {
+                    setCustomAlert('Withdrawal request submitted successfully! Our team will process it within 24 hours.');
+                    setWithdrawForm(prev => ({ ...prev, amount: '' }));
+                    setCurrentView(AppView.REFER);
+                  }
                 }}
                 className="w-full py-4 bg-red-600 rounded-2xl font-black text-sm uppercase shadow-lg shadow-red-600/20 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               >
@@ -1781,6 +1868,41 @@ const App: React.FC = () => {
                   </div>
                 </div>
 
+                {/* Real Account Onboarding Card (shown when on Demo and no Real Account exists yet) */}
+                {account.is_virtual && !realAccount && (
+                  <div className="p-5 bg-gradient-to-br from-emerald-950/50 via-[#141922] to-amber-950/30 rounded-3xl border border-emerald-500/30 space-y-3 shadow-lg">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-black uppercase text-emerald-400 tracking-wider flex items-center gap-2">
+                        <Zap className="w-4 h-4" />
+                        Upgrade to Real Trading Account
+                      </h3>
+                      <button
+                        onClick={handleSyncAccounts}
+                        disabled={isSyncingAccounts}
+                        className="text-[10px] font-black uppercase text-gray-300 hover:text-white flex items-center gap-1 bg-white/5 px-2.5 py-1 rounded-lg border border-white/10"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${isSyncingAccounts ? 'animate-spin' : ''}`} />
+                        <span>Sync</span>
+                      </button>
+                    </div>
+                    <p className="text-xs text-gray-300 leading-relaxed">
+                      You are currently trading on a Virtual Demo account. Create a Real USD wallet to unlock live deposits, P2P transfers, and profit withdrawals.
+                    </p>
+                    <button
+                      onClick={handleCreateOrOpenRealAccount}
+                      disabled={isCreatingRealAccount}
+                      className="w-full py-3 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-black font-black text-xs uppercase tracking-wider rounded-xl transition-all flex items-center justify-center gap-2"
+                    >
+                      {isCreatingRealAccount ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Zap className="w-4 h-4" />
+                      )}
+                      <span>{isCreatingRealAccount ? 'Creating Real Account...' : 'Create Real Account ($ USD)'}</span>
+                    </button>
+                  </div>
+                )}
+
                 {/* KYC Verification Status Card */}
                 <div className="p-5 bg-[#141922] rounded-3xl border border-white/10 space-y-3 shadow-lg">
                   <div className="flex items-center justify-between">
@@ -1791,13 +1913,13 @@ const App: React.FC = () => {
                     <span className={`px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider ${
                       account.is_virtual 
                         ? 'bg-blue-500/20 text-blue-400 border border-blue-500/30'
-                        : (accountStatus?.authentication?.identity?.status === 'verified' 
+                        : (isKycVerified 
                             ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
                             : 'bg-amber-500/20 text-amber-400 border border-amber-500/30')
                     }`}>
                       {account.is_virtual 
                         ? 'Demo Mode Active'
-                        : (accountStatus?.authentication?.identity?.status === 'verified' ? 'Verified ✓' : 'Verification Required')}
+                        : (isKycVerified ? 'Verified ✓' : 'Verification Required')}
                     </span>
                   </div>
 
@@ -1805,13 +1927,13 @@ const App: React.FC = () => {
                     <div>
                       <p className="text-[10px] font-black text-gray-400 uppercase">Proof of Identity (POI)</p>
                       <p className={`text-sm font-black mt-0.5 ${
-                        account.is_virtual || accountStatus?.authentication?.identity?.status === 'verified'
+                        account.is_virtual || isKycVerified
                           ? 'text-emerald-400'
                           : 'text-amber-400'
                       }`}>
                         {account.is_virtual 
                           ? 'Verified for Virtual Trading' 
-                          : (accountStatus?.authentication?.identity?.status === 'verified' ? 'Identity Verified ✓' : (accountStatus?.authentication?.identity?.status || 'Unverified / Action Required'))}
+                          : (isKycVerified ? 'Identity Verified ✓' : 'Unverified / Action Required')}
                       </p>
                       <p className="text-[10px] text-gray-400 mt-1">
                         {account.is_virtual 
@@ -1820,13 +1942,23 @@ const App: React.FC = () => {
                       </p>
                     </div>
 
-                    {!account.is_virtual && accountStatus?.authentication?.identity?.status !== 'verified' && (
-                      <button 
-                        onClick={() => window.open('https://app.deriv.com/account/proof-of-identity', '_blank')}
-                        className="px-4 py-2.5 bg-red-600 hover:bg-red-500 rounded-xl text-xs font-black uppercase tracking-wider text-white transition-colors shadow-lg shadow-red-600/20 shrink-0"
-                      >
-                        Complete Deriv KYC
-                      </button>
+                    {!account.is_virtual && !isKycVerified && (
+                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+                        <a 
+                          href="https://home.deriv.com/dashboard"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-4 py-2.5 bg-red-600 hover:bg-red-500 rounded-xl text-xs font-black uppercase tracking-wider text-white transition-colors shadow-lg shadow-red-600/20 text-center"
+                        >
+                          Complete Deriv KYC
+                        </a>
+                        <button
+                          onClick={() => markKycConfirmed(true)}
+                          className="px-3 py-2.5 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 rounded-xl text-[10px] font-black uppercase tracking-wider text-emerald-400 transition-colors"
+                        >
+                          I&apos;ve Verified
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -2052,6 +2184,264 @@ const App: React.FC = () => {
     }
   };
 
+  const demoUpgradeBanner = account?.is_virtual && !realAccount && !dismissedRealBanner ? (
+    <div className="bg-gradient-to-r from-emerald-950/90 via-[#141922] to-amber-950/60 border-b border-emerald-500/30 px-3 sm:px-6 py-2 flex items-center justify-between gap-2 z-30 flex-shrink-0">
+      <div className="flex items-center gap-2 min-w-0">
+        <Zap className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+        <p className="text-[10px] sm:text-xs font-bold text-gray-200 truncate">
+          Demo Mode active — create a <span className="text-emerald-400 font-black">Real USD Account</span> to trade live &amp; withdraw profits.
+        </p>
+      </div>
+      <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          onClick={handleCreateOrOpenRealAccount}
+          disabled={isCreatingRealAccount}
+          className="px-2.5 py-1 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-black font-black text-[9px] sm:text-[10px] uppercase tracking-wider rounded-lg transition-all flex items-center gap-1"
+        >
+          {isCreatingRealAccount && <Loader2 className="w-3 h-3 animate-spin" />}
+          <span>{isCreatingRealAccount ? 'Creating...' : 'Create Real'}</span>
+        </button>
+        <button
+          onClick={handleSyncAccounts}
+          disabled={isSyncingAccounts}
+          title="Sync newly created Deriv accounts"
+          className="p-1 bg-white/5 hover:bg-white/10 border border-white/10 text-gray-300 rounded-lg"
+        >
+          <RefreshCw className={`w-3 h-3 ${isSyncingAccounts ? 'animate-spin' : ''}`} />
+        </button>
+        <button
+          onClick={() => setDismissedRealBanner(true)}
+          aria-label="Dismiss banner"
+          className="p-1 text-gray-400 hover:text-white"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    </div>
+  ) : null;
+
+  const sharedGlobalModals = (
+    <>
+      <AnimatePresence>
+        {customAlert && (
+          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[99999] flex items-center justify-center p-4">
+            <motion.div 
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="bg-[#141922] border border-white/10 p-6 rounded-3xl max-w-sm w-full text-center space-y-4 shadow-2xl"
+            >
+              <div className="w-12 h-12 bg-red-500/10 rounded-full flex items-center justify-center mx-auto mb-2">
+                <ShieldAlert className="w-6 h-6 text-red-500" />
+              </div>
+              <h3 className="text-lg font-black uppercase">Bynex Trader</h3>
+              <p className="text-sm font-bold text-gray-400">{customAlert}</p>
+              <button 
+                onClick={() => setCustomAlert(null)}
+                className="w-full py-3 bg-red-600 rounded-xl font-black text-xs uppercase shadow-lg shadow-red-600/20"
+              >
+                OK
+              </button>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {showDemoWarning && (
+          <motion.div 
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/80 backdrop-blur-md z-[250] flex items-center justify-center p-4"
+            onClick={() => setShowDemoWarning(false)}
+          >
+            <motion.div 
+              initial={{ scale: 0.95, y: 20 }}
+              animate={{ scale: 1, y: 0 }}
+              exit={{ scale: 0.95, y: 20 }}
+              onClick={e => e.stopPropagation()}
+              className="w-full max-w-sm bg-[#141922] rounded-3xl p-7 border border-white/10 shadow-2xl relative overflow-hidden"
+            >
+              <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-red-500 to-emerald-500" />
+              
+              <div className="flex flex-col items-center text-center space-y-4">
+                <div className="w-14 h-14 bg-emerald-500/10 rounded-full flex items-center justify-center mb-1 border border-emerald-500/20">
+                  <TrendingUp className="w-7 h-7 text-emerald-400" />
+                </div>
+                
+                <h3 className="text-xl font-black italic uppercase tracking-tight">
+                  Ready for Real Trading?
+                </h3>
+                
+                <p className="text-gray-400 text-xs sm:text-sm leading-relaxed">
+                  {realAccount
+                    ? `You've been practicing on Demo. Switch directly to your Real Account (${realAccount.loginid}) to trade for live profits!`
+                    : 'You are trading on a Demo account. Create your Real USD Account in one step to unlock deposits, P2P, and withdrawals.'}
+                </p>
+                
+                <div className="w-full space-y-2.5 mt-4">
+                  <button 
+                    onClick={handleCreateOrOpenRealAccount}
+                    disabled={isCreatingRealAccount}
+                    className="w-full py-3.5 bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white rounded-xl font-bold text-xs uppercase tracking-widest transition-all active:scale-[0.98] flex items-center justify-center gap-2"
+                  >
+                    {isCreatingRealAccount && <Loader2 className="w-4 h-4 animate-spin" />}
+                    <span>
+                      {realAccount
+                        ? `Switch to Real (${realAccount.loginid})`
+                        : isCreatingRealAccount ? 'Creating Real Account...' : 'Create Real USD Account'}
+                    </span>
+                  </button>
+                  <button 
+                    onClick={() => setShowDemoWarning(false)}
+                    className="w-full py-3 bg-white/5 hover:bg-white/10 text-gray-300 rounded-xl font-bold text-xs uppercase tracking-widest transition-all active:scale-[0.98]"
+                  >
+                    Continue Practice
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {showGuideModal && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-[260] flex items-center justify-center p-4" onClick={() => setShowGuideModal(false)}>
+          <div className="bg-[#141922] rounded-3xl p-6 w-full max-w-md border border-white/10 max-h-[80vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-6">
+              <h3 className="text-xl font-black italic uppercase">How to Guide</h3>
+              <button onClick={() => setShowGuideModal(false)} className="p-2 bg-white/5 rounded-full hover:bg-white/10 transition-colors">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            
+            <div className="space-y-6 text-sm text-gray-300">
+              <section>
+                <h4 className="text-white font-bold uppercase mb-2">1. Getting Started</h4>
+                <p>Welcome to Bynex Trader! Sign in or register with your Deriv account. New accounts start with a free Demo balance and can create a Real USD account anytime from Account Settings.</p>
+              </section>
+
+              <section>
+                <h4 className="text-white font-bold uppercase mb-2">2. Selecting a Market</h4>
+                <p>Click on the market selector at the top left of the chart (e.g., &quot;Volatility 100 Index&quot;). This opens the asset list for Synthetic Indices, Forex, Cryptocurrencies, and more.</p>
+              </section>
+
+              <section>
+                <h4 className="text-white font-bold uppercase mb-2">3. Using the Chart</h4>
+                <ul className="list-disc pl-5 space-y-1">
+                  <li><strong>Timeframe:</strong> Change candle duration (1m, 5m, 1h, etc.) using the toolbar.</li>
+                  <li><strong>Indicators:</strong> Add technical indicators like RSI, MACD, ATR, or Moving Averages.</li>
+                  <li><strong>Drawing Tools:</strong> Draw trendlines, horizontal levels, channels, and annotations.</li>
+                </ul>
+              </section>
+
+              <section>
+                <h4 className="text-white font-bold uppercase mb-2">4. Placing a Trade</h4>
+                <p>Set your <strong>Stake</strong> and <strong>Duration</strong>, then choose Rise, Fall, Higher, Lower, or Touch prediction.</p>
+              </section>
+              
+              <section>
+                <h4 className="text-white font-bold uppercase mb-2">5. Real Account &amp; KYC Verification</h4>
+                <p>Complete KYC (Proof of Identity &amp; Address) on Deriv to unlock full cashier deposits, P2P, and instant withdrawals. You can manage KYC anytime in Profile &amp; Account Settings.</p>
+              </section>
+            </div>
+            
+            <button onClick={() => setShowGuideModal(false)} className="w-full mt-6 py-4 bg-red-600 rounded-2xl font-black text-sm uppercase shadow-lg shadow-red-600/20 hover:bg-red-500 transition-colors">
+              Got it
+            </button>
+          </div>
+        </div>
+      )}
+
+      <AnimatePresence>
+        {showKycModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/85 backdrop-blur-md z-[300] flex items-center justify-center p-4"
+            onClick={() => setShowKycModal(false)}
+          >
+            <motion.div
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              className="w-full max-w-md bg-[#141922] border border-red-500/30 rounded-3xl p-6 space-y-5 shadow-2xl relative"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                onClick={() => setShowKycModal(false)}
+                className="absolute top-4 right-4 p-2 bg-white/5 hover:bg-white/10 rounded-full text-gray-400 hover:text-white transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+
+              <div className="flex items-center gap-3">
+                <div className="w-12 h-12 bg-red-600/10 border border-red-500/30 rounded-2xl flex items-center justify-center text-red-500 shrink-0">
+                  <ShieldAlert className="w-6 h-6 animate-pulse" />
+                </div>
+                <div>
+                  <span className="px-2 py-0.5 bg-red-500/20 border border-red-500/30 text-red-400 font-black text-[9px] uppercase tracking-wider rounded-md">
+                    Verification Reminder
+                  </span>
+                  <h3 className="text-lg font-black text-white italic uppercase mt-0.5">Complete Deriv KYC Verification</h3>
+                </div>
+              </div>
+
+              <p className="text-xs text-gray-300 leading-relaxed font-medium">
+                Your Real Account (<code className="text-emerald-400 font-mono font-bold">{account?.loginid}</code>) requires Proof of Identity (POI) verification on Deriv to unlock full cashier deposits, P2P trading, and instant bank withdrawals.
+              </p>
+
+              <div className="p-3.5 bg-white/5 border border-white/10 rounded-2xl space-y-2 text-[11px] font-bold text-gray-300">
+                <div className="flex items-center justify-between">
+                  <span className="text-gray-400 uppercase">Registered Email:</span>
+                  <span className="text-white font-mono">{account?.email || 'Deriv User'}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-gray-400 uppercase">KYC Identity Status:</span>
+                  <span className="text-amber-400 uppercase font-black bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
+                    {isKycVerified ? 'Verified ✓' : 'Action Required'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-2.5 pt-1">
+                <a
+                  href="https://home.deriv.com/dashboard"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setShowKycModal(false)}
+                  className="w-full py-3.5 bg-red-600 hover:bg-red-500 text-white rounded-2xl font-black text-xs uppercase tracking-wider shadow-lg shadow-red-600/20 transition-all flex items-center justify-center gap-2"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>Complete KYC Now on Deriv</span>
+                </a>
+
+                <button
+                  onClick={() => {
+                    markKycConfirmed(true);
+                    setShowKycModal(false);
+                  }}
+                  className="w-full py-3 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-400 rounded-2xl font-black text-xs uppercase tracking-wider transition-colors"
+                >
+                  I&apos;ve Already Verified KYC on Deriv
+                </button>
+
+                <button
+                  onClick={() => setShowKycModal(false)}
+                  className="w-full py-3 bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white rounded-2xl font-black text-xs uppercase tracking-wider transition-colors"
+                >
+                  Remind Me Later
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </>
+  );
+
   if (isMobile) {
     return (
       <div 
@@ -2068,13 +2458,15 @@ const App: React.FC = () => {
           onResetBalance={resetBalance}
         />
 
+        {demoUpgradeBanner}
+
         {/* Scrollable / Flexible content view */}
         <main 
           className={`flex-1 relative min-h-0 w-full ${currentView === AppView.TRADE ? 'overflow-hidden flex flex-col' : 'overflow-y-auto pb-6'}`}
         >
           {currentView === AppView.TRADE ? (
             <div className="flex-1 flex flex-col min-h-0 w-full overflow-hidden bg-[#07090e]">
-              <div className="flex-1 min-h-[100px] relative flex flex-col overflow-hidden">
+              <div className="flex-1 min-h-[200px] relative flex flex-col overflow-hidden">
                 <MobileChart
                   timeframe={timeframe}
                   onTimeframeChange={setTimeframe}
@@ -2115,7 +2507,7 @@ const App: React.FC = () => {
               </div>
 
               {/* Compact Trade Execution Panel directly above footer in flex layout */}
-              <div className="bg-[#0c0f17] border-t border-white/10 p-2.5 pb-2.5 flex-shrink-0 z-20 overflow-y-auto max-h-[50vh] no-scrollbar">
+              <div className="bg-[#0c0f17] border-t border-white/10 p-2.5 pb-2.5 flex-shrink-0 z-20 overflow-y-auto max-h-[44vh] no-scrollbar">
                 <TradeForm 
                   underlying_symbol={selectedSymbol}
                   onTrade={send}
@@ -2156,7 +2548,7 @@ const App: React.FC = () => {
         <BottomNavigation 
           currentView={currentView} 
           onViewChange={setCurrentView} 
-          openPositionsCount={filteredOpenPositions.length} 
+          openPositionsCount={openPositionsList.length} 
         />
 
         {/* Premium Draggable Sliding Bottom Sheets */}
@@ -2255,31 +2647,7 @@ const App: React.FC = () => {
           )}
         </AnimatePresence>
 
-        {/* Overlay notifications/modals */}
-        <AnimatePresence>
-          {customAlert && (
-            <div className="fixed inset-0 bg-black/85 backdrop-blur-md z-[99999] flex items-center justify-center p-6">
-              <motion.div 
-                initial={{ opacity: 0, scale: 0.95 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.95 }}
-                className="bg-[#141922] border border-white/10 p-6 rounded-3xl max-w-xs w-full text-center space-y-4 shadow-2xl"
-              >
-                <div className="w-12 h-12 bg-red-500/10 rounded-full flex items-center justify-center mx-auto">
-                  <ShieldAlert className="w-6 h-6 text-red-500" />
-                </div>
-                <h3 className="text-md font-black uppercase tracking-tight">System Message</h3>
-                <p className="text-xs font-bold text-gray-400 uppercase leading-relaxed">{customAlert}</p>
-                <button 
-                  onClick={() => setCustomAlert(null)}
-                  className="w-full py-3 bg-red-600 rounded-xl font-black text-xs uppercase"
-                >
-                  Confirm
-                </button>
-              </motion.div>
-            </div>
-          )}
-        </AnimatePresence>
+        {sharedGlobalModals}
 
         {/* Accounts menu slide sheet */}
         {showAccountMenu && (
@@ -2308,79 +2676,135 @@ const App: React.FC = () => {
 
               <div className="space-y-4 overflow-y-auto flex-1 pb-4">
                 {account && (
-                  <div className="p-4 bg-white/5 rounded-2xl border border-white/5 flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-full bg-red-600/10 flex items-center justify-center text-red-500 font-black">
-                      {account.email ? account.email.charAt(0).toUpperCase() : <User className="w-5 h-5" />}
+                  <div className="p-4 bg-white/5 rounded-2xl border border-white/5 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 rounded-full bg-red-600/10 flex items-center justify-center text-red-500 font-black">
+                        {account.email ? account.email.charAt(0).toUpperCase() : <User className="w-5 h-5" />}
+                      </div>
+                      <div className="text-left">
+                        <p className="text-[9px] font-black text-gray-500 uppercase">Logged in as</p>
+                        <p className="text-sm font-black text-white">{account.loginid || 'Trader'}</p>
+                      </div>
                     </div>
-                    <div className="text-left">
-                      <p className="text-[9px] font-black text-gray-500 uppercase">Logged in as</p>
-                      <p className="text-sm font-black text-white">{account.loginid || 'Trader'}</p>
-                    </div>
+                    <button
+                      onClick={handleSyncAccounts}
+                      disabled={isSyncingAccounts}
+                      className="px-2.5 py-1.5 bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl text-[9px] font-black uppercase text-gray-300 flex items-center gap-1"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isSyncingAccounts ? 'animate-spin' : ''}`} />
+                      <span>Sync</span>
+                    </button>
                   </div>
                 )}
 
                 {/* Account selections inside menu */}
-                <div className="space-y-2">
-                  <p className="text-[9px] font-black text-gray-400 uppercase px-1 tracking-wider">Available Account Wallets</p>
-                  {(() => {
-                    let accounts = JSON.parse(localStorage.getItem('deriv_accounts') || '[]');
-                    if (!accounts || accounts.length === 0) {
-                      accounts = availableAccounts.map(a => ({
-                        id: a.loginid,
-                        currency: a.currency,
-                        is_virtual: a.is_virtual
-                      }));
-                    }
-                    return accounts.map((acc: any) => {
-                      const liveAcc = availableAccounts.find((a: any) => a.loginid === acc.id);
-                      const isVirtual = isDemoAccount(acc.id, undefined, acc.is_virtual);
-                      const isActive = account?.loginid === acc.id;
-                      return (
-                        <button 
-                          key={acc.id}
-                          onClick={() => {
-                            switchAccount(acc.id);
-                            setShowAccountMenu(false);
-                          }}
-                          className={`w-full p-3.5 rounded-2xl border flex items-center justify-between transition-all ${
-                            isActive ? 'bg-red-600/15 border-red-600/50 shadow-md' : 'bg-white/5 border-white/10 hover:bg-white/10'
-                          }`}
-                        >
-                          <div className="flex items-center gap-3">
-                            <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${
-                              isVirtual ? 'bg-yellow-500/10 text-yellow-400 border border-yellow-500/20' : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                            }`}>
-                              <ShieldCheck className="w-5 h-5" />
-                            </div>
-                            <div className="text-left">
-                              <div className="flex items-center gap-2">
-                                <p className="text-xs font-black text-white">{acc.id}</p>
-                                <span className={`text-[8px] font-black px-1.5 py-0.5 rounded uppercase tracking-wider ${
-                                  isVirtual ? 'bg-yellow-500/20 text-yellow-400 border border-yellow-500/30' : 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                                }`}>
-                                  {isVirtual ? 'Demo Account' : 'Real Account'}
-                                </span>
+                {account && (
+                  <div className="space-y-2">
+                    <p className="text-[9px] font-black text-gray-400 uppercase px-1 tracking-wider">Available Account Wallets</p>
+                    {(() => {
+                      let accounts = JSON.parse(localStorage.getItem('deriv_accounts') || '[]');
+                      if (!accounts || accounts.length === 0) {
+                        accounts = availableAccounts.map(a => ({
+                          id: a.loginid,
+                          currency: a.currency,
+                          is_virtual: a.is_virtual
+                        }));
+                      }
+                      const ids = new Set(accounts.map((a: any) => a.id));
+                      availableAccounts.forEach(a => {
+                        if (!ids.has(a.loginid)) {
+                          accounts.push({ id: a.loginid, currency: a.currency, is_virtual: a.is_virtual });
+                          ids.add(a.loginid);
+                        }
+                      });
+                      return accounts.map((acc: any) => {
+                        const liveAcc = availableAccounts.find((a: any) => a.loginid === acc.id);
+                        const isVirtual = isDemoAccount(acc.id, undefined, acc.is_virtual);
+                        const isActive = account?.loginid === acc.id;
+                        const kycDone = localStorage.getItem(`deriv_kyc_confirmed_${acc.id}`) === 'true' || accountStatus?.authentication?.identity?.status === 'verified';
+                        return (
+                          <button 
+                            key={acc.id}
+                            onClick={() => {
+                              switchAccount(acc.id);
+                              setShowAccountMenu(false);
+                            }}
+                            className={`w-full p-3.5 rounded-2xl border flex items-center justify-between transition-all ${
+                              isActive ? 'bg-red-600/15 border-red-600/50 shadow-md' : 'bg-white/5 border-white/10 hover:bg-white/10'
+                            }`}
+                          >
+                            <div className="flex items-center gap-3">
+                              <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${
+                                isVirtual ? 'bg-yellow-500/10 text-yellow-400 border border-yellow-500/20' : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                              }`}>
+                                <ShieldCheck className="w-5 h-5" />
                               </div>
-                              <p className="text-[10px] font-bold text-gray-400 mt-0.5 flex items-center gap-1.5">
-                                <span>{isVirtual ? 'Virtual USD' : 'Real USD Wallet'}</span>
-                                <span className="text-gray-600">•</span>
-                                <span className={isVirtual ? 'text-blue-400 font-bold' : (accountStatus?.authentication?.identity?.status === 'verified' ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold')}>
-                                  {isVirtual ? 'Demo Mode' : (accountStatus?.authentication?.identity?.status === 'verified' ? 'KYC Verified ✓' : 'KYC Verification Needed')}
-                                </span>
-                              </p>
+                              <div className="text-left">
+                                <div className="flex items-center gap-2">
+                                  <p className="text-xs font-black text-white">{acc.id}</p>
+                                  <span className={`text-[8px] font-black px-1.5 py-0.5 rounded uppercase tracking-wider ${
+                                    isVirtual ? 'bg-yellow-500/20 text-yellow-400 border border-yellow-500/30' : 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+                                  }`}>
+                                    {isVirtual ? 'Demo Account' : 'Real Account'}
+                                  </span>
+                                </div>
+                                <p className="text-[10px] font-bold text-gray-400 mt-0.5 flex items-center gap-1.5">
+                                  <span>{isVirtual ? 'Virtual USD' : `Real ${acc.currency || 'USD'} Wallet`}</span>
+                                  <span className="text-gray-600">•</span>
+                                  <span className={isVirtual ? 'text-blue-400 font-bold' : (kycDone ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold')}>
+                                    {isVirtual ? 'Demo Mode' : (kycDone ? 'KYC Verified ✓' : 'KYC Needed')}
+                                  </span>
+                                </p>
+                              </div>
                             </div>
-                          </div>
-                          <div className="text-right">
-                            <p className="text-xs font-mono font-black text-white">{liveAcc?.balance || '0.00'} {acc.currency || 'USD'}</p>
-                            {isActive && (
-                              <span className="text-[8px] font-black uppercase text-red-500 tracking-wider block mt-0.5">Active Wallet</span>
-                            )}
-                          </div>
+                            <div className="text-right">
+                              <p className="text-xs font-mono font-black text-white">{liveAcc?.balance !== undefined ? liveAcc.balance : '0.00'} {acc.currency || 'USD'}</p>
+                              {isActive && (
+                                <span className="text-[8px] font-black uppercase text-red-500 tracking-wider block mt-0.5">Active Wallet</span>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      });
+                    })()}
+
+                    {!realAccount ? (
+                      <button
+                        onClick={handleCreateOrOpenRealAccount}
+                        disabled={isCreatingRealAccount}
+                        className="w-full py-3.5 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-black rounded-2xl font-black text-xs uppercase flex items-center justify-center gap-2 transition-all"
+                      >
+                        {isCreatingRealAccount ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
+                        <span>{isCreatingRealAccount ? 'Creating Real Account...' : 'Create Real Account ($ USD)'}</span>
+                      </button>
+                    ) : (!account.is_virtual && !isKycVerified) ? (
+                      <div className="grid grid-cols-2 gap-2 pt-1">
+                        <a
+                          href="https://home.deriv.com/dashboard"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => setShowAccountMenu(false)}
+                          className="py-3 bg-amber-500/20 border border-amber-500/40 text-amber-300 rounded-2xl font-black text-[10px] uppercase text-center"
+                        >
+                          Verify KYC on Deriv
+                        </a>
+                        <button
+                          onClick={() => markKycConfirmed(true)}
+                          className="py-3 bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 rounded-2xl font-black text-[10px] uppercase"
+                        >
+                          Mark KYC Done
                         </button>
-                      );
-                    });
-                  })()}
-                </div>
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+
+                {!account && (
+                  <div className="space-y-2.5">
+                    <button onClick={signup} className="w-full py-3.5 bg-red-600 rounded-2xl font-black text-xs uppercase shadow-lg shadow-red-600/20">Register</button>
+                    <button onClick={login} className="w-full py-3.5 bg-white/5 border border-white/10 rounded-2xl font-black text-xs uppercase">Login</button>
+                  </div>
+                )}
 
                 <div className="p-4 bg-white/5 rounded-2xl border border-white/5 flex items-center justify-between">
                   <p className="text-xs font-black text-white">App Theme</p>
@@ -2390,10 +2814,21 @@ const App: React.FC = () => {
                 </div>
                 
                 {account && (
-                  <button onClick={logout} className="w-full py-3.5 bg-red-600/10 border border-red-600/20 text-red-500 rounded-2xl font-black text-xs uppercase flex items-center justify-center gap-2">
-                    <LogOut className="w-4 h-4" />
-                    Sign Out
-                  </button>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      onClick={() => {
+                        setCurrentView(AppView.CASHIER);
+                        setShowAccountMenu(false);
+                      }}
+                      className="py-3.5 bg-emerald-600 text-white rounded-2xl font-black text-xs uppercase"
+                    >
+                      Cashier
+                    </button>
+                    <button onClick={logout} className="py-3.5 bg-red-600/10 border border-red-600/20 text-red-500 rounded-2xl font-black text-xs uppercase flex items-center justify-center gap-2">
+                      <LogOut className="w-4 h-4" />
+                      Sign Out
+                    </button>
+                  </div>
                 )}
               </div>
             </motion.div>
@@ -2431,6 +2866,7 @@ const App: React.FC = () => {
         theme={theme} 
         onThemeToggle={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
         username={account?.loginid || 'Trader'}
+        openPositionsCount={openPositionsList.length}
       />
 
       {/* Main Terminal Frame */}
@@ -2488,6 +2924,8 @@ const App: React.FC = () => {
           </div>
         </header>
 
+        {demoUpgradeBanner}
+
         <main className={`flex-1 relative ${currentView === AppView.TRADE ? 'overflow-hidden flex flex-col' : 'overflow-y-auto pb-20'}`}>
           {renderContent()}
           {currentView !== AppView.TRADE && (
@@ -2499,30 +2937,7 @@ const App: React.FC = () => {
         </main>
       </div>
 
-      <AnimatePresence>
-        {customAlert && (
-          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[99999] flex items-center justify-center p-4">
-            <motion.div 
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-[#141922] border border-white/10 p-6 rounded-3xl max-w-sm w-full text-center space-y-4 shadow-2xl"
-            >
-              <div className="w-12 h-12 bg-red-500/10 rounded-full flex items-center justify-center mx-auto mb-2">
-                <ShieldAlert className="w-6 h-6 text-red-500" />
-              </div>
-              <h3 className="text-lg font-black uppercase">Bynex Trader</h3>
-              <p className="text-sm font-bold text-gray-400">{customAlert}</p>
-              <button 
-                onClick={() => setCustomAlert(null)}
-                className="w-full py-3 bg-red-600 rounded-xl font-black text-xs uppercase shadow-lg shadow-red-600/20"
-              >
-                OK
-              </button>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+      {sharedGlobalModals}
 
       <AnimatePresence>
         {showMarketSelector && (
@@ -2544,60 +2959,6 @@ const App: React.FC = () => {
               onClose={() => setShowMarketSelector(false)} 
             />
           </>
-        )}
-      </AnimatePresence>
-
-      <AnimatePresence>
-        {showDemoWarning && (
-          <motion.div 
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/80 backdrop-blur-md z-[200] flex items-center justify-center p-4"
-            onClick={() => setShowDemoWarning(false)}
-          >
-            <motion.div 
-              initial={{ scale: 0.95, y: 20 }}
-              animate={{ scale: 1, y: 0 }}
-              exit={{ scale: 0.95, y: 20 }}
-              onClick={e => e.stopPropagation()}
-              className="w-full max-w-sm bg-[#141922] rounded-3xl p-8 border border-white/10 shadow-2xl relative overflow-hidden"
-            >
-              <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-red-500 to-orange-500" />
-              
-              <div className="flex flex-col items-center text-center space-y-4">
-                <div className="w-16 h-16 bg-red-500/10 rounded-full flex items-center justify-center mb-2">
-                  <TrendingUp className="w-8 h-8 text-red-500" />
-                </div>
-                
-                <h3 className="text-2xl font-black italic uppercase tracking-tight">
-                  Ready for Real Trading?
-                </h3>
-                
-                <p className="text-gray-400 text-sm leading-relaxed">
-                  You've been practicing on your demo account. Switch to a real account to start earning actual profits!
-                </p>
-                
-                <div className="w-full space-y-3 mt-6">
-                  <button 
-                    onClick={() => {
-                      setShowDemoWarning(false);
-                      setShowAccountMenu(true);
-                    }}
-                    className="w-full py-4 bg-red-600 hover:bg-red-700 text-white rounded-xl font-bold uppercase tracking-widest transition-all active:scale-[0.98]"
-                  >
-                    Switch to Real Account
-                  </button>
-                  <button 
-                    onClick={() => setShowDemoWarning(false)}
-                    className="w-full py-4 bg-white/5 hover:bg-white/10 text-gray-300 rounded-xl font-bold uppercase tracking-widest transition-all active:scale-[0.98]"
-                  >
-                    Continue Practice
-                  </button>
-                </div>
-              </div>
-            </motion.div>
-          </motion.div>
         )}
       </AnimatePresence>
 
@@ -2636,7 +2997,17 @@ const App: React.FC = () => {
 
               {account && (
                 <div className="p-4 bg-white/5 rounded-2xl border border-white/5 space-y-3">
-                  <p className="text-[10px] font-black text-gray-500 uppercase">Accounts</p>
+                  <div className="flex items-center justify-between">
+                    <p className="text-[10px] font-black text-gray-500 uppercase">Accounts</p>
+                    <button
+                      onClick={handleSyncAccounts}
+                      disabled={isSyncingAccounts}
+                      className="text-[10px] font-black uppercase text-gray-300 hover:text-white flex items-center gap-1 bg-white/5 px-2 py-1 rounded-lg border border-white/10"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isSyncingAccounts ? 'animate-spin' : ''}`} />
+                      <span>Sync</span>
+                    </button>
+                  </div>
                   {(() => {
                     let accounts = JSON.parse(localStorage.getItem('deriv_accounts') || '[]');
                     if (!accounts || accounts.length === 0) {
@@ -2677,20 +3048,21 @@ const App: React.FC = () => {
                       
                       return 0;
                     });
-                    const displayedAccounts = sortedAccounts; // Show all accounts
-
-                    const isVerified = accountStatus?.authentication?.identity?.status === 'verified' && 
-                                       accountStatus?.authentication?.document?.status === 'verified';
+                    const displayedAccounts = showAllAccounts ? sortedAccounts : sortedAccounts.slice(0, 4);
 
                     return (
                       <>
                         {displayedAccounts.map((acc: any) => {
                           const liveAcc = availableAccounts.find((a: any) => a.loginid === acc.id);
                           const isDemo = isDemoAccount(acc.id, undefined, acc.is_virtual);
+                          const kycDone = localStorage.getItem(`deriv_kyc_confirmed_${acc.id}`) === 'true' || accountStatus?.authentication?.identity?.status === 'verified';
                           return (
                             <div key={acc.id} className="space-y-2">
                               <button 
-                                onClick={() => switchAccount(acc.id)}
+                                onClick={() => {
+                                  switchAccount(acc.id);
+                                  setShowAccountMenu(false);
+                                }}
                                 className={`w-full p-3 rounded-xl border flex items-center justify-between transition-all ${account?.loginid === acc.id ? 'bg-red-600/20 border-red-600' : 'bg-white/5 border-white/10 hover:bg-white/10'}`}
                               >
                                 <div className="flex items-center gap-3">
@@ -2699,7 +3071,9 @@ const App: React.FC = () => {
                                   </div>
                                   <div className="text-left">
                                     <p className="text-sm font-black text-white">{acc.id}</p>
-                                    <p className="text-[10px] font-bold text-gray-400 uppercase">{isDemo ? 'Demo Account' : 'Real Account'}</p>
+                                    <p className="text-[10px] font-bold text-gray-400 uppercase">
+                                      {isDemo ? 'Demo Account' : `Real Account • ${kycDone ? 'KYC ✓' : 'KYC Needed'}`}
+                                    </p>
                                   </div>
                                 </div>
                                 <div className="text-right flex flex-col items-end gap-1">
@@ -2732,7 +3106,7 @@ const App: React.FC = () => {
                             </div>
                           );
                         })}
-                        {sortedAccounts.length > 2 && (
+                        {sortedAccounts.length > 4 && (
                           <button 
                             onClick={() => setShowAllAccounts(!showAllAccounts)}
                             className="w-full p-3 rounded-xl border border-white/10 bg-white/5 text-xs font-bold text-gray-400 uppercase hover:bg-white/10 hover:text-white transition-colors mt-2"
@@ -2740,12 +3114,42 @@ const App: React.FC = () => {
                             {showAllAccounts ? 'Show Less' : 'Show More Assets'}
                           </button>
                         )}
-                        <button 
-                            onClick={() => window.open('https://app.deriv.com/account/add-deriv-account', '_blank')}
-                            className="w-full p-3 rounded-xl border border-white/10 bg-white/5 text-xs font-bold text-gray-400 uppercase hover:bg-white/10 hover:text-white transition-colors mt-2"
+                        {!realAccount ? (
+                          <button
+                            onClick={handleCreateOrOpenRealAccount}
+                            disabled={isCreatingRealAccount}
+                            className="w-full p-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-black text-xs font-black uppercase transition-colors mt-2 flex items-center justify-center gap-2"
+                          >
+                            {isCreatingRealAccount ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
+                            <span>{isCreatingRealAccount ? 'Creating Real Account...' : 'Create Real Account ($ USD)'}</span>
+                          </button>
+                        ) : (!account.is_virtual && !isKycVerified) ? (
+                          <div className="grid grid-cols-2 gap-2 mt-2">
+                            <a
+                              href="https://home.deriv.com/dashboard"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={() => setShowAccountMenu(false)}
+                              className="p-2.5 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-black uppercase text-center"
+                            >
+                              Complete KYC
+                            </a>
+                            <button
+                              onClick={() => markKycConfirmed(true)}
+                              className="p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[10px] font-black uppercase"
+                            >
+                              I&apos;ve Verified
+                            </button>
+                          </div>
+                        ) : null}
+                        <a 
+                            href="https://home.deriv.com/dashboard"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="block w-full p-3 rounded-xl border border-white/10 bg-white/5 text-xs font-bold text-gray-400 uppercase hover:bg-white/10 hover:text-white transition-colors mt-2 text-center"
                         >
-                            Add Other Assets
-                        </button>
+                            Manage Deriv Accounts
+                        </a>
                       </>
                     );
                   })()}
@@ -2818,134 +3222,6 @@ const App: React.FC = () => {
           </div>
         </div>
       )}
-      {showGuideModal && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-[200] flex items-center justify-center p-4" onClick={() => setShowGuideModal(false)}>
-          <div className="bg-[#141922] rounded-3xl p-6 w-full max-w-md border border-white/10 max-h-[80vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
-            <div className="flex items-center justify-between mb-6">
-              <h3 className="text-xl font-black italic uppercase">How to Guide</h3>
-              <button onClick={() => setShowGuideModal(false)} className="p-2 bg-white/5 rounded-full hover:bg-white/10 transition-colors">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            
-            <div className="space-y-6 text-sm text-gray-300">
-              <section>
-                <h4 className="text-white font-bold uppercase mb-2">1. Getting Started</h4>
-                <p>Welcome to Bynex Trader! To start trading, you need to log in with your Deriv account. If you don't have one, you can create a free account using the "Register" button in the profile menu.</p>
-              </section>
-
-              <section>
-                <h4 className="text-white font-bold uppercase mb-2">2. Selecting a Market</h4>
-                <p>Click on the market selector at the top left of the chart (e.g., "Volatility 100 Index"). This opens the asset list where you can choose from Synthetic Indices, Forex, Cryptocurrencies, and more.</p>
-              </section>
-
-              <section>
-                <h4 className="text-white font-bold uppercase mb-2">3. Using the Chart</h4>
-                <ul className="list-disc pl-5 space-y-1">
-                  <li><strong>Timeframe:</strong> Change the candle duration (1m, 5m, 1h, etc.) using the clock icon on the left.</li>
-                  <li><strong>Indicators:</strong> Add technical indicators like RSI, MACD, or Moving Averages using the chart icon.</li>
-                  <li><strong>Drawing Tools:</strong> Use the pencil icon to draw trendlines, horizontal lines, and other shapes.</li>
-                </ul>
-              </section>
-
-              <section>
-                <h4 className="text-white font-bold uppercase mb-2">4. Placing a Trade</h4>
-                <p>At the bottom of the screen, you'll find the trading panel. Set your <strong>Stake</strong> (amount to risk) and <strong>Duration</strong> (how long the trade lasts). Then, choose your prediction:</p>
-                <ul className="list-disc pl-5 mt-1 space-y-1">
-                  <li><strong>Rise:</strong> You predict the price will be strictly higher than the entry price at expiry.</li>
-                  <li><strong>Fall:</strong> You predict the price will be strictly lower than the entry price at expiry.</li>
-                </ul>
-              </section>
-              
-              <section>
-                <h4 className="text-white font-bold uppercase mb-2">5. KYC & Verification</h4>
-                <p>To trade with real money and withdraw your earnings, you must complete KYC (Proof of Identity and Proof of Address) on the official Deriv platform. You can check your status in the Profile tab.</p>
-              </section>
-            </div>
-            
-            <button onClick={() => setShowGuideModal(false)} className="w-full mt-6 py-4 bg-red-600 rounded-2xl font-black text-sm uppercase shadow-lg shadow-red-600/20 hover:bg-red-500 transition-colors">
-              Got it
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 30-Minute KYC Verification Reminder Popup Modal */}
-      <AnimatePresence>
-        {showKycModal && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/85 backdrop-blur-md z-[300] flex items-center justify-center p-4"
-            onClick={() => setShowKycModal(false)}
-          >
-            <motion.div
-              initial={{ scale: 0.9, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.9, opacity: 0 }}
-              className="w-full max-w-md bg-[#141922] border border-red-500/30 rounded-3xl p-6 space-y-5 shadow-2xl relative"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <button
-                onClick={() => setShowKycModal(false)}
-                className="absolute top-4 right-4 p-2 bg-white/5 hover:bg-white/10 rounded-full text-gray-400 hover:text-white transition-colors"
-              >
-                <X className="w-5 h-5" />
-              </button>
-
-              <div className="flex items-center gap-3">
-                <div className="w-12 h-12 bg-red-600/10 border border-red-500/30 rounded-2xl flex items-center justify-center text-red-500 shrink-0">
-                  <ShieldAlert className="w-6 h-6 animate-pulse" />
-                </div>
-                <div>
-                  <span className="px-2 py-0.5 bg-red-500/20 border border-red-500/30 text-red-400 font-black text-[9px] uppercase tracking-wider rounded-md">
-                    Verification Reminder
-                  </span>
-                  <h3 className="text-lg font-black text-white italic uppercase mt-0.5">Complete Deriv KYC Verification</h3>
-                </div>
-              </div>
-
-              <p className="text-xs text-gray-300 leading-relaxed font-medium">
-                Your Real Account (<code className="text-emerald-400 font-mono font-bold">{account?.loginid}</code>) requires Proof of Identity (POI) verification on Deriv to unlock full cashier deposits, P2P trading, and instant bank withdrawals.
-              </p>
-
-              <div className="p-3.5 bg-white/5 border border-white/10 rounded-2xl space-y-2 text-[11px] font-bold text-gray-300">
-                <div className="flex items-center justify-between">
-                  <span className="text-gray-400 uppercase">Registered Email:</span>
-                  <span className="text-white font-mono">{account?.email}</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-gray-400 uppercase">KYC Identity Status:</span>
-                  <span className="text-amber-400 uppercase font-black bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
-                    {accountStatus?.authentication?.identity?.status || 'Unverified'}
-                  </span>
-                </div>
-              </div>
-
-              <div className="space-y-2.5 pt-1">
-                <button
-                  onClick={() => {
-                    window.open('https://app.deriv.com/account/proof-of-identity', '_blank');
-                    setShowKycModal(false);
-                  }}
-                  className="w-full py-3.5 bg-red-600 hover:bg-red-500 text-white rounded-2xl font-black text-xs uppercase tracking-wider shadow-lg shadow-red-600/20 transition-all flex items-center justify-center gap-2"
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>Complete KYC Now on Deriv</span>
-                </button>
-
-                <button
-                  onClick={() => setShowKycModal(false)}
-                  className="w-full py-3 bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white rounded-2xl font-black text-xs uppercase tracking-wider transition-colors"
-                >
-                  Remind Me in 30 Minutes
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
     </div>
   );
 };

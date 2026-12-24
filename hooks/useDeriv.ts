@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import { DERIV_WS_URL } from '../constants';
 import { DerivAccount, Market, Proposal, TradeHistory, TradeType, Timeframe, StatementTransaction, canSellContract } from '../types';
 import {
@@ -16,11 +16,15 @@ import {
   createRealAccountRest,
   getWalletList,
   getWalletTransactions,
+  transferPlatformFundsRest,
+  getPaymentAgentsRest,
+  validateSafeHttpsUrl,
   Wallet,
   WalletTransaction,
   WalletTransactionsResponse,
+  PaymentAgent,
 } from '../src/services/derivApiService';
-import { getInMemoryToken, clearInMemoryToken } from '../src/services/authService';
+import { getInMemoryToken, clearInMemoryToken, initiatePaymentScopeAuth } from '../src/services/authService';
 import { ProposalEngine } from '../services/ProposalEngine';
 
 // ============================================================================
@@ -57,14 +61,14 @@ const safeCloseSocket = (socket: WebSocket | null) => {
 };
 
 // ============================================================================
-// Main Hook
+// Main Hook Implementation (Hosted in DerivProvider)
 // ============================================================================
-export const useDeriv = () => {
+const useProvideDeriv = () => {
   const [isConnected, setIsConnected] = useState(false);
   const [isReconnecting, setIsReconnecting] = useState(false);
   const [isTrading, setIsTrading] = useState(false);
   const [account, setAccount] = useState<DerivAccount | null>(null);
-  const [availableAccounts, setAvailableAccounts] = useState<any[]>([]);
+  const [availableAccounts, setAvailableAccounts] = useState<DerivAccount[]>([]);
   const [lastTick, setLastTick] = useState<any>(null);
   const [markets, setMarkets] = useState<Market[]>([]);
   const [proposals, setProposals] = useState<Record<string, Proposal>>({});
@@ -80,6 +84,34 @@ export const useDeriv = () => {
   const [walletTransactions, setWalletTransactions] = useState<WalletTransaction[]>([]);
   const [statementTransactions, setStatementTransactions] = useState<StatementTransaction[]>([]);
   const [isWalletsLoading, setIsWalletsLoading] = useState(false);
+  const [walletsError, setWalletsError] = useState<string | null>(null);
+  const [cashierState, setCashierState] = useState<{
+    url: string | null;
+    action: 'deposit' | 'withdraw' | null;
+    loading: boolean;
+    error: string | null;
+  }>({ url: null, action: null, loading: false, error: null });
+  const [verifyEmailState, setVerifyEmailState] = useState<{
+    sent: boolean;
+    type?: string;
+    loading: boolean;
+    message: string | null;
+    error: string | null;
+  }>({ sent: false, loading: false, message: null, error: null });
+  const [paymentAgents, setPaymentAgents] = useState<PaymentAgent[]>([]);
+  const [isPaymentAgentsLoading, setIsPaymentAgentsLoading] = useState(false);
+  const [paymentAgentsError, setPaymentAgentsError] = useState<string | null>(null);
+  const [transferAccounts, setTransferAccounts] = useState<Array<{
+    loginid: string;
+    currency: string;
+    balance?: number;
+    account_type?: string;
+  }>>([]);
+  const [isTransferLoading, setIsTransferLoading] = useState(false);
+  const [transferStatus, setTransferStatus] = useState<{
+    success: boolean;
+    message: string;
+  } | null>(null);
   const onTradeExecutedRef = useRef<((trade: any) => void) | null>(null);
   const onTradeClosedRef = useRef<((trade: any) => void) | null>(null);
 
@@ -110,7 +142,108 @@ export const useDeriv = () => {
   const connectAuthRef = useRef<any>(null);
   const proposalWs = useRef<Record<string, WebSocket | null>>({});
   const prevBalanceRef = useRef<number | null>(null);
-  const isTradePayoutRef = useRef<boolean>(false);
+  const reqIdCounterRef = useRef<number>(10);
+  const lastProfitTableAtRef = useRef<number>(0);
+  const profitTableCooldownUntilRef = useRef<number>(0);
+  const profitTableInFlightRef = useRef<boolean>(false);
+  const profitTableDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const historyLoadingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastStatementAtRef = useRef<number>(0);
+  const statementInFlightRef = useRef<boolean>(false);
+
+  const nextReqId = useCallback(() => {
+    reqIdCounterRef.current += 1;
+    return reqIdCounterRef.current;
+  }, []);
+
+  const syncStoredAccounts = useCallback((accountsList: DerivAccount[]) => {
+    setAvailableAccounts(accountsList);
+    try {
+      const compact = accountsList.map(a => ({
+        id: a.loginid,
+        currency: a.currency,
+        is_virtual: a.is_virtual,
+      }));
+      localStorage.setItem('deriv_accounts', JSON.stringify(compact));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
+
+  const requestProfitTable = useCallback((options?: { force?: boolean; showLoading?: boolean }) => {
+    const socket = authWs.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      setIsHistoryLoading(false);
+      return;
+    }
+
+    const now = Date.now();
+    if (now < profitTableCooldownUntilRef.current) {
+      setIsHistoryLoading(false);
+      return;
+    }
+
+    if (profitTableInFlightRef.current) {
+      return;
+    }
+
+    const minSpacing = options?.force ? 2000 : 6000;
+    if (now - lastProfitTableAtRef.current < minSpacing) {
+      setIsHistoryLoading(false);
+      return;
+    }
+
+    lastProfitTableAtRef.current = now;
+    profitTableInFlightRef.current = true;
+    if (options?.showLoading) {
+      setIsHistoryLoading(true);
+    }
+
+    if (historyLoadingTimeoutRef.current) {
+      clearTimeout(historyLoadingTimeoutRef.current);
+    }
+    historyLoadingTimeoutRef.current = setTimeout(() => {
+      profitTableInFlightRef.current = false;
+      setIsHistoryLoading(false);
+    }, 10000);
+
+    socket.send(JSON.stringify({
+      profit_table: 1,
+      limit: 50,
+      description: 1,
+      req_id: nextReqId(),
+    }));
+  }, [nextReqId]);
+
+  const scheduleProfitTableRefresh = useCallback((delayMs: number = 1500) => {
+    if (profitTableDebounceRef.current) {
+      clearTimeout(profitTableDebounceRef.current);
+    }
+    profitTableDebounceRef.current = setTimeout(() => {
+      profitTableDebounceRef.current = null;
+      requestProfitTable({ force: false, showLoading: false });
+    }, delayMs);
+  }, [requestProfitTable]);
+
+  const requestStatement = useCallback((limit: number = 50, force: boolean = false) => {
+    const socket = authWs.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+
+    const now = Date.now();
+    if (now < profitTableCooldownUntilRef.current) return;
+    if (statementInFlightRef.current) return;
+    const minSpacing = force ? 2000 : 5000;
+    if (now - lastStatementAtRef.current < minSpacing) return;
+
+    lastStatementAtRef.current = now;
+    statementInFlightRef.current = true;
+    socket.send(JSON.stringify({
+      statement: 1,
+      limit,
+      description: 1,
+      req_id: nextReqId(),
+    }));
+  }, [nextReqId]);
 
   const clearProposals = useCallback(() => {
     // Phase 11: Cleanup
@@ -156,7 +289,7 @@ export const useDeriv = () => {
       if (pingIntervalPublic.current) clearInterval(pingIntervalPublic.current);
       pingIntervalPublic.current = setInterval(() => {
         if (socket.readyState === WebSocket.OPEN) {
-          socket.send(JSON.stringify({ ping: 1 }));
+          socket.send(JSON.stringify({ ping: 1, req_id: nextReqId() }));
         }
       }, 30000);
 
@@ -315,23 +448,23 @@ export const useDeriv = () => {
 
         // Safely forget all proposal streams on public WS
         if (publicWs.current?.readyState === WebSocket.OPEN) {
-          publicWs.current.send(JSON.stringify({ forget_all: 'proposal' }));
+          publicWs.current.send(JSON.stringify({ forget_all: 'proposal', req_id: nextReqId() }));
         }
         
         // Keep connection alive: 30s as per docs
         if (pingIntervalAuth.current) clearInterval(pingIntervalAuth.current);
         pingIntervalAuth.current = setInterval(() => {
           if (socket.readyState === WebSocket.OPEN) {
-            socket.send(JSON.stringify({ ping: 1 }));
+            socket.send(JSON.stringify({ ping: 1, req_id: nextReqId() }));
           }
         }, 30000);
 
         // Initial setup for authenticated connection as per new docs flow
-        socket.send(JSON.stringify({ balance: 1, subscribe: 1 }));
-        socket.send(JSON.stringify({ transaction: 1, subscribe: 1 }));
-        socket.send(JSON.stringify({ profit_table: 1, limit: 50, description: 1 }));
-        socket.send(JSON.stringify({ statement: 1, limit: 50, description: 1 }));
-        socket.send(JSON.stringify({ proposal_open_contract: 1, subscribe: 1 }));
+        socket.send(JSON.stringify({ balance: 1, subscribe: 1, req_id: nextReqId() }));
+        socket.send(JSON.stringify({ transaction: 1, subscribe: 1, req_id: nextReqId() }));
+        requestProfitTable({ force: true, showLoading: false });
+        requestStatement(50, true);
+        socket.send(JSON.stringify({ proposal_open_contract: 1, subscribe: 1, req_id: nextReqId() }));
 
         // Trigger clean proposal re-subscription on authenticated WS
         setProposalTrigger(prev => prev + 1);
@@ -359,6 +492,34 @@ export const useDeriv = () => {
         if (data.error) {
           console.warn('[Deriv Auth Error Notice]:', data.error?.message || data.error);
           const errMsg = String(data.error?.message || '').toLowerCase();
+          const errCode = String(data.error?.code || '').toLowerCase();
+          const isRateLimit = errCode === 'ratelimit' || errMsg.includes('rate limit') || errMsg.includes('too many requests');
+
+          if (data.msg_type === 'profit_table' || data.echo_req?.profit_table) {
+            profitTableInFlightRef.current = false;
+            setIsHistoryLoading(false);
+            if (historyLoadingTimeoutRef.current) {
+              clearTimeout(historyLoadingTimeoutRef.current);
+              historyLoadingTimeoutRef.current = null;
+            }
+            if (isRateLimit) {
+              profitTableCooldownUntilRef.current = Date.now() + 15000;
+              setError('Deriv history rate limit reached. Cooling down for 15s...');
+              return;
+            }
+          }
+
+          if (data.msg_type === 'statement' || data.echo_req?.statement) {
+            statementInFlightRef.current = false;
+            if (isRateLimit) {
+              profitTableCooldownUntilRef.current = Date.now() + 15000;
+              return;
+            }
+          }
+
+          if (isRateLimit) {
+            profitTableCooldownUntilRef.current = Date.now() + 15000;
+          }
           
           if (data.msg_type === 'proposal' || data.msg_type === 'buy' || errMsg.includes('proposal') || errMsg.includes('contract')) {
             const pType = data.echo_req?.contract_type || data.echo_req?.passthrough?.type;
@@ -376,6 +537,45 @@ export const useDeriv = () => {
             if (errMsg.includes('unknown proposal contract') || errMsg.includes('expired') || errMsg.includes('invalid')) {
               setProposalTrigger(prev => prev + 1);
             }
+          }
+
+          if (data.msg_type === 'cashier' || data.echo_req?.cashier) {
+            setCashierState(prev => ({
+              ...prev,
+              loading: false,
+              error: data.error?.message || 'Cashier request failed'
+            }));
+          }
+
+          if (data.msg_type === 'verify_email' || data.echo_req?.verify_email) {
+            setVerifyEmailState(prev => ({
+              ...prev,
+              loading: false,
+              error: data.error?.message || 'Email verification failed'
+            }));
+          }
+
+          if (data.msg_type === 'transfer_between_accounts' || data.echo_req?.transfer_between_accounts) {
+            setIsTransferLoading(false);
+            if (data.echo_req?.amount) {
+              setTransferStatus({
+                success: false,
+                message: data.error?.message || 'Account transfer failed'
+              });
+            }
+          }
+
+          if (data.msg_type === 'paymentagent_list' || data.echo_req?.paymentagent_list) {
+            setIsPaymentAgentsLoading(false);
+            setPaymentAgentsError(data.error?.message || 'Unable to load payment agents');
+          }
+
+          if (data.msg_type === 'paymentagent_withdraw' || data.echo_req?.paymentagent_withdraw) {
+            setIsTransferLoading(false);
+            setTransferStatus({
+              success: false,
+              message: data.error?.message || 'Payment agent withdrawal failed'
+            });
           }
 
           setError(data.error.message || 'Error executing request');
@@ -397,7 +597,7 @@ export const useDeriv = () => {
               setHistory(prev => prev.map(h => Number(h.contract_id) === sellContractId ? { ...h, is_valid_to_sell: 0, isValidToSell: false } : h));
               setSellErrors(prev => ({ ...prev, [sellContractId]: 'This contract can no longer be sold before expiry.' }));
               if (authWs.current?.readyState === WebSocket.OPEN) {
-                authWs.current.send(JSON.stringify({ proposal_open_contract: 1, contract_id: sellContractId }));
+                authWs.current.send(JSON.stringify({ proposal_open_contract: 1, contract_id: sellContractId, req_id: nextReqId() }));
               }
             }
           }
@@ -432,8 +632,8 @@ export const useDeriv = () => {
             break;
           }
           case 'transaction':
-            // Live update for trade history (balance is already subscribed via balance: 1, subscribe: 1)
-            authWs.current?.send(JSON.stringify({ profit_table: 1, limit: 50, description: 1 }));
+            // Coalesce live updates for trade history (balance is already subscribed via balance: 1, subscribe: 1)
+            scheduleProfitTableRefresh(1500);
             break;
           case 'get_account_status':
             setAccountStatus(data.get_account_status);
@@ -533,9 +733,9 @@ export const useDeriv = () => {
               if (authWs.current?.readyState === WebSocket.OPEN) {
                 // Release per-contract stream after settlement per Deriv best practices
                 if (data.subscription?.id && data.echo_req?.contract_id) {
-                  authWs.current.send(JSON.stringify({ forget: data.subscription.id }));
+                  authWs.current.send(JSON.stringify({ forget: data.subscription.id, req_id: nextReqId() }));
                 }
-                authWs.current.send(JSON.stringify({ profit_table: 1, limit: 50, description: 1 }));
+                scheduleProfitTableRefresh(1500);
               }
             } else {
               // Active trade: update open positions
@@ -550,6 +750,11 @@ export const useDeriv = () => {
             break;
           }
           case 'profit_table':
+            profitTableInFlightRef.current = false;
+            if (historyLoadingTimeoutRef.current) {
+              clearTimeout(historyLoadingTimeoutRef.current);
+              historyLoadingTimeoutRef.current = null;
+            }
             setIsHistoryLoading(false);
             if (data.profit_table?.transactions) {
               const profitData: TradeHistory[] = data.profit_table.transactions.map((t: Record<string, unknown>) => {
@@ -582,6 +787,7 @@ export const useDeriv = () => {
             }
             break;
           case 'statement': {
+            statementInFlightRef.current = false;
             if (!data.statement?.transactions) break;
             
             const rawTx: StatementTransaction[] = data.statement.transactions.map((t: Record<string, unknown>) => ({
@@ -633,8 +839,67 @@ export const useDeriv = () => {
             setTimeout(() => setSuccess(null), 3000);
             authWs.current?.send(JSON.stringify({ balance: 1 }));
             break;
-          case 'cashier':
-            if (data.cashier) window.open(data.cashier, '_blank');
+          case 'cashier': {
+            const rawUrl = typeof data.cashier === 'string' ? data.cashier : data.cashier?.url;
+            const safeUrl = validateSafeHttpsUrl(rawUrl);
+            const action = (data.echo_req?.cashier === 'withdraw' ? 'withdraw' : 'deposit') as 'deposit' | 'withdraw';
+            if (safeUrl) {
+              setCashierState({ url: safeUrl, action, loading: false, error: null });
+            } else {
+              setCashierState({
+                url: null,
+                action,
+                loading: false,
+                error: 'Cashier session URL unavailable. Please authorize payment scope or open the Deriv portal.'
+              });
+            }
+            break;
+          }
+          case 'verify_email':
+            setVerifyEmailState(prev => ({
+              sent: true,
+              type: prev.type || data.echo_req?.type || 'payment_withdraw',
+              loading: false,
+              message: 'Verification link / code sent to your registered Deriv email.',
+              error: null,
+            }));
+            break;
+          case 'transfer_between_accounts': {
+            setIsTransferLoading(false);
+            if (Array.isArray(data.accounts)) {
+              const normalized = data.accounts.map((acc: Record<string, unknown>) => ({
+                loginid: String(acc.loginid || acc.account || ''),
+                currency: String(acc.currency || 'USD'),
+                balance: acc.balance !== undefined ? Number(acc.balance) : undefined,
+                account_type: acc.account_type ? String(acc.account_type) : undefined,
+              })).filter((a: { loginid: string }) => Boolean(a.loginid));
+              setTransferAccounts(normalized);
+            }
+            if (data.transfer_between_accounts === 1 && data.echo_req?.amount) {
+              setTransferStatus({
+                success: true,
+                message: `Transferred ${data.echo_req.amount} ${data.echo_req.currency || ''} from ${data.echo_req.account_from} to ${data.echo_req.account_to}.`
+              });
+              authWs.current?.send(JSON.stringify({ balance: 1, req_id: nextReqId() }));
+              requestStatement(50, true);
+            }
+            break;
+          }
+          case 'paymentagent_list': {
+            setIsPaymentAgentsLoading(false);
+            setPaymentAgentsError(null);
+            const list = Array.isArray(data.paymentagent_list?.list) ? data.paymentagent_list.list : [];
+            setPaymentAgents(list);
+            break;
+          }
+          case 'paymentagent_withdraw':
+            setIsTransferLoading(false);
+            setTransferStatus({
+              success: true,
+              message: `Payment Agent withdrawal of ${data.echo_req?.amount || ''} ${data.echo_req?.currency || ''} submitted.`
+            });
+            authWs.current?.send(JSON.stringify({ balance: 1, req_id: nextReqId() }));
+            requestStatement(50, true);
             break;
           case 'proposal':
             if (import.meta.env.DEV) {
@@ -762,7 +1027,7 @@ export const useDeriv = () => {
           }
         }
 
-        setAvailableAccounts(accountsList);
+        syncStoredAccounts(accountsList);
         
         let activeAccountId = localStorage.getItem('deriv_active_account');
         let activeAccount = accountsList.find((a) => a.loginid === activeAccountId);
@@ -775,6 +1040,7 @@ export const useDeriv = () => {
 
         if (activeAccount) {
           const storedEmail = localStorage.getItem('deriv_user_email') || '';
+          const kycConfirmed = localStorage.getItem(`deriv_kyc_confirmed_${activeAccount.loginid}`) === 'true';
           setAccount({
             loginid: String(activeAccount.loginid),
             balance: Number(activeAccount.balance),
@@ -782,6 +1048,7 @@ export const useDeriv = () => {
             email: storedEmail || String(activeAccount.email),
             is_virtual: Boolean(activeAccount.is_virtual),
           });
+          setAccountStatus(kycConfirmed ? { authentication: { identity: { status: 'verified' }, document: { status: 'verified' } } } : null);
           connectAuth(accessToken, activeAccountId!);
         }
       } catch (err: unknown) {
@@ -789,7 +1056,7 @@ export const useDeriv = () => {
         setTimeout(() => initAuth(), 2000);
       }
     }
-  }, [connectAuth]);
+  }, [connectAuth, syncStoredAccounts]);
 
   // Keep ProposalEngine's WebSockets synchronized with the active connections in this hook
   useEffect(() => {
@@ -816,6 +1083,8 @@ export const useDeriv = () => {
       if (pingIntervalAuth.current) clearInterval(pingIntervalAuth.current);
       if (publicReconnectTimeout.current) clearTimeout(publicReconnectTimeout.current);
       if (authReconnectTimeout.current) clearTimeout(authReconnectTimeout.current);
+      if (profitTableDebounceRef.current) clearTimeout(profitTableDebounceRef.current);
+      if (historyLoadingTimeoutRef.current) clearTimeout(historyLoadingTimeoutRef.current);
       
       safeCloseSocket(publicWs.current);
       publicWs.current = null;
@@ -879,25 +1148,28 @@ export const useDeriv = () => {
           setProposalTrigger(prev => prev + 1);
         }
       }
-      targetWs.send(JSON.stringify(payload));
+      const outbound = payload.req_id ? payload : { ...payload, req_id: nextReqId() };
+      targetWs.send(JSON.stringify(outbound));
     }
-  }, []);
+  }, [nextReqId]);
 
   const tickSubscriptionId = useRef<string | null>(null);
 
   const subscribeTicks = useCallback((symbol: string) => {
-    if (!symbol) return;
+    if (!symbol || publicWs.current?.readyState !== WebSocket.OPEN) return;
     if (tickSubscriptionId.current) {
-      publicWs.current?.send(JSON.stringify({ forget: tickSubscriptionId.current }));
+      publicWs.current.send(JSON.stringify({ forget: tickSubscriptionId.current, req_id: nextReqId() }));
       tickSubscriptionId.current = null;
     }
-    publicWs.current?.send(JSON.stringify({ ticks: symbol, subscribe: 1 }));
-  }, []);
+    publicWs.current.send(JSON.stringify({ ticks: symbol, subscribe: 1, req_id: nextReqId() }));
+  }, [nextReqId]);
 
   const unsubscribeTicks = useCallback(() => {
-    publicWs.current?.send(JSON.stringify({ forget_all: 'ticks' }));
+    if (publicWs.current?.readyState === WebSocket.OPEN) {
+      publicWs.current.send(JSON.stringify({ forget_all: 'ticks', req_id: nextReqId() }));
+    }
     tickSubscriptionId.current = null;
-  }, []);
+  }, [nextReqId]);
 
   const login = useCallback(async () => {
     try {
@@ -957,13 +1229,31 @@ export const useDeriv = () => {
   const switchAccount = useCallback(async (loginid: string) => {
     const token = getInMemoryToken().accessToken;
     if (token) {
-        localStorage.setItem('deriv_active_account', loginid);
-        if (authWs.current) authWs.current.close();
-        connectAuth(token, loginid);
+      localStorage.setItem('deriv_active_account', loginid);
+      const targetAcc = availableAccounts.find(a => a.loginid === loginid);
+      if (targetAcc) {
+        const storedEmail = localStorage.getItem('deriv_user_email') || '';
+        setAccount({
+          ...targetAcc,
+          email: storedEmail || targetAcc.email,
+        });
+      }
+      const kycConfirmed = localStorage.getItem(`deriv_kyc_confirmed_${loginid}`) === 'true';
+      setAccountStatus(kycConfirmed ? { authentication: { identity: { status: 'verified' }, document: { status: 'verified' } } } : null);
+      setHistory([]);
+      setStatementTransactions([]);
+      setOpenPositions({});
+      profitTableInFlightRef.current = false;
+      statementInFlightRef.current = false;
+      lastProfitTableAtRef.current = 0;
+      lastStatementAtRef.current = 0;
+      safeCloseSocket(authWs.current);
+      authWs.current = null;
+      connectAuth(token, loginid);
     } else {
-        login();
+      login();
     }
-  }, [connectAuth, login]);
+  }, [availableAccounts, connectAuth, login]);
 
   const subscribeProposal = useCallback((params: {
     underlying_symbol?: string;
@@ -1089,24 +1379,19 @@ export const useDeriv = () => {
   }, [account?.currency, send]);
 
   const getHistory = useCallback(() => {
-    if (authWs.current?.readyState === WebSocket.OPEN) {
-      setIsHistoryLoading(true);
-      authWs.current.send(JSON.stringify({ profit_table: 1, limit: 50, description: 1 }));
-      authWs.current.send(JSON.stringify({ statement: 1, limit: 50, description: 1 }));
-    }
-  }, []);
+    requestProfitTable({ force: true, showLoading: true });
+    requestStatement(50, true);
+  }, [requestProfitTable, requestStatement]);
 
   const getDepositHistory = useCallback(() => {
     if (authWs.current?.readyState === WebSocket.OPEN) {
-      authWs.current.send(JSON.stringify({ statement: 1, action_type: 'deposit', description: 1 }));
+      authWs.current.send(JSON.stringify({ statement: 1, action_type: 'deposit', description: 1, req_id: nextReqId() }));
     }
-  }, []);
+  }, [nextReqId]);
 
   const fetchStatement = useCallback((limit: number = 100) => {
-    if (authWs.current?.readyState === WebSocket.OPEN) {
-      authWs.current.send(JSON.stringify({ statement: 1, limit, description: 1 }));
-    }
-  }, []);
+    requestStatement(limit, true);
+  }, [requestStatement]);
 
   const sellContract = useCallback((contractId: number, price: number = 0) => {
     const pos = openPositions[contractId];
@@ -1161,6 +1446,7 @@ export const useDeriv = () => {
     const token = getInMemoryToken().accessToken;
     if (!token) return [];
     setIsWalletsLoading(true);
+    setWalletsError(null);
     try {
       const list = await getWalletList(token, conversionCurrency);
       setWallets(list);
@@ -1168,10 +1454,11 @@ export const useDeriv = () => {
     } catch (e: unknown) {
       const status = (e as { status?: number })?.status;
       if (status === 403) {
-        setError('Wallets require the "payment" OAuth scope. Enable it in your Deriv app settings and VITE_DERIV_SCOPE.');
+        setWalletsError('Multi-currency Wallets require the "payment" OAuth scope. You can still use Deriv Official Cashier for all deposits & withdrawals.');
       } else if (status === 401) {
-        setError('Your Deriv session has expired. Please sign in again.');
+        setWalletsError('Your Deriv session has expired. Please sign in again.');
       } else {
+        setWalletsError(e instanceof Error ? e.message : 'Unable to load Deriv Wallets right now.');
         console.warn('[Deriv Wallets] Error fetching wallet list:', e);
       }
       return [];
@@ -1201,25 +1488,281 @@ export const useDeriv = () => {
     }
   }, []);
 
+  const refreshAccounts = useCallback(async () => {
+    const token = getInMemoryToken().accessToken;
+    if (!token) return [];
+    const updatedAccounts = await getAccountsInfo(token);
+    syncStoredAccounts(updatedAccounts);
+    const activeId = localStorage.getItem('deriv_active_account');
+    const matched = updatedAccounts.find(a => a.loginid === activeId);
+    if (matched) {
+      const storedEmail = localStorage.getItem('deriv_user_email') || '';
+      setAccount({
+        ...matched,
+        email: storedEmail || matched.email,
+      });
+    }
+    return updatedAccounts;
+  }, [syncStoredAccounts]);
+
+  const markKycConfirmed = useCallback((confirmed: boolean = true) => {
+    if (!account?.loginid) return;
+    if (confirmed) {
+      localStorage.setItem(`deriv_kyc_confirmed_${account.loginid}`, 'true');
+      setAccountStatus({ authentication: { identity: { status: 'verified' }, document: { status: 'verified' } } });
+      setSuccess('KYC verification status updated.');
+    } else {
+      localStorage.removeItem(`deriv_kyc_confirmed_${account.loginid}`);
+      setAccountStatus(null);
+    }
+  }, [account?.loginid]);
+
   const createNewRealAccount = useCallback(async (currency: string = 'USD') => {
     const token = getInMemoryToken().accessToken;
     if (!token) {
       throw new Error('Not authenticated with Deriv');
     }
     const res = await createRealAccountRest(token, { currency, account_type: 'real', group: 'row' });
-    // Refresh account info after creation
+    // Refresh account list, persist to localStorage, and switch WS cleanly
     try {
       const updatedAccounts = await getAccountsInfo(token);
-      setAvailableAccounts(updatedAccounts);
-      const realAcc = updatedAccounts.find(a => !a.is_virtual);
+      syncStoredAccounts(updatedAccounts);
+      const realAcc =
+        updatedAccounts.find(a => !a.is_virtual && a.currency.toUpperCase() === currency.toUpperCase()) ||
+        updatedAccounts.find(a => !a.is_virtual);
       if (realAcc) {
-        setAccount(realAcc);
+        localStorage.setItem('deriv_active_account', realAcc.loginid);
+        const storedEmail = localStorage.getItem('deriv_user_email') || '';
+        setAccount({
+          ...realAcc,
+          email: storedEmail || realAcc.email,
+        });
+        setHistory([]);
+        setStatementTransactions([]);
+        setOpenPositions({});
+        profitTableInFlightRef.current = false;
+        statementInFlightRef.current = false;
+        lastProfitTableAtRef.current = 0;
+        lastStatementAtRef.current = 0;
+        safeCloseSocket(authWs.current);
+        authWs.current = null;
+        connectAuth(token, realAcc.loginid);
       }
     } catch (e) {
       console.warn('Failed to refresh accounts after creation:', e);
     }
     return res;
+  }, [connectAuth, syncStoredAccounts]);
+
+  const authorizePaymentScope = useCallback(async () => {
+    try {
+      await initiatePaymentScopeAuth();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to start payment scope authorization');
+    }
   }, []);
+
+  const clearCashierState = useCallback(() => {
+    setCashierState({ url: null, action: null, loading: false, error: null });
+  }, []);
+
+  const requestCashierLink = useCallback((action: 'deposit' | 'withdraw', verificationCode?: string) => {
+    if (authWs.current?.readyState !== WebSocket.OPEN) {
+      setCashierState({
+        url: null,
+        action,
+        loading: false,
+        error: 'Secure WebSocket session is not connected yet. Sign in with your Real Deriv account.'
+      });
+      return;
+    }
+
+    setCashierState({ url: null, action, loading: true, error: null });
+    const payload: Record<string, unknown> = {
+      cashier: action,
+      provider: 'doughflow',
+      req_id: nextReqId(),
+    };
+    if (verificationCode && verificationCode.trim()) {
+      payload.verification_code = verificationCode.trim();
+    }
+    authWs.current.send(JSON.stringify(payload));
+  }, [nextReqId]);
+
+  const sendVerifyEmail = useCallback((type: 'payment_withdraw' | 'paymentagent_withdraw' = 'payment_withdraw', emailOverride?: string) => {
+    const email = (emailOverride || account?.email || '').trim();
+    if (!email) {
+      setVerifyEmailState({
+        sent: false,
+        type,
+        loading: false,
+        message: null,
+        error: 'No email address associated with this session. Enter your Deriv account email below.'
+      });
+      return;
+    }
+    if (authWs.current?.readyState !== WebSocket.OPEN) {
+      setVerifyEmailState({
+        sent: false,
+        type,
+        loading: false,
+        message: null,
+        error: 'WebSocket connection is offline. Please reconnect and try again.'
+      });
+      return;
+    }
+    setVerifyEmailState({ sent: false, type, loading: true, message: null, error: null });
+    authWs.current.send(JSON.stringify({
+      verify_email: email,
+      type,
+      req_id: nextReqId(),
+    }));
+  }, [account?.email, nextReqId]);
+
+  const fetchPaymentAgents = useCallback(async (params: { currency?: string; country?: string } = {}) => {
+    const token = getInMemoryToken().accessToken;
+    const targetCurrency = (params.currency || account?.currency || 'USD').toUpperCase();
+    const targetCountry = (params.country || 'id').toLowerCase();
+
+    setIsPaymentAgentsLoading(true);
+    setPaymentAgentsError(null);
+
+    if (token) {
+      try {
+        const list = await getPaymentAgentsRest(token, {
+          currency: targetCurrency,
+          country: targetCountry,
+          per_page: 20,
+        });
+        setPaymentAgents(list);
+        setIsPaymentAgentsLoading(false);
+        return list;
+      } catch (e: unknown) {
+        // Fallback to WebSocket paymentagent_list if REST endpoint isn't authorized or supported on current scope
+        if (authWs.current?.readyState === WebSocket.OPEN) {
+          authWs.current.send(JSON.stringify({
+            paymentagent_list: targetCountry,
+            currency: targetCurrency,
+            req_id: nextReqId(),
+          }));
+          return [];
+        }
+        setIsPaymentAgentsLoading(false);
+        setPaymentAgentsError(e instanceof Error ? e.message : 'Unable to fetch payment agents');
+        return [];
+      }
+    }
+
+    if (authWs.current?.readyState === WebSocket.OPEN) {
+      authWs.current.send(JSON.stringify({
+        paymentagent_list: targetCountry,
+        currency: targetCurrency,
+        req_id: nextReqId(),
+      }));
+      return [];
+    }
+
+    setIsPaymentAgentsLoading(false);
+    setPaymentAgentsError('Sign in with your Deriv account to browse local Payment Agents.');
+    return [];
+  }, [account?.currency, nextReqId]);
+
+  const fetchTransferAccounts = useCallback(() => {
+    if (authWs.current?.readyState !== WebSocket.OPEN) return;
+    setIsTransferLoading(true);
+    authWs.current.send(JSON.stringify({
+      transfer_between_accounts: 1,
+      req_id: nextReqId(),
+    }));
+  }, [nextReqId]);
+
+  const clearTransferStatus = useCallback(() => {
+    setTransferStatus(null);
+  }, []);
+
+  const executeInternalTransfer = useCallback((params: {
+    accountFrom: string;
+    accountTo: string;
+    currency: string;
+    amount: number;
+  }) => {
+    if (authWs.current?.readyState !== WebSocket.OPEN) {
+      setTransferStatus({ success: false, message: 'WebSocket session is offline.' });
+      return;
+    }
+    setIsTransferLoading(true);
+    setTransferStatus(null);
+    authWs.current.send(JSON.stringify({
+      transfer_between_accounts: 1,
+      account_from: params.accountFrom,
+      account_to: params.accountTo,
+      currency: params.currency.toUpperCase(),
+      amount: Number(params.amount),
+      req_id: nextReqId(),
+    }));
+  }, [nextReqId]);
+
+  const executePlatformTransfer = useCallback(async (params: {
+    accountId: string;
+    currency: string;
+    amount: number;
+    direction: 'from_wallet' | 'to_wallet';
+  }) => {
+    const token = getInMemoryToken().accessToken;
+    if (!token) {
+      setTransferStatus({ success: false, message: 'Not authenticated with Deriv.' });
+      return false;
+    }
+    setIsTransferLoading(true);
+    setTransferStatus(null);
+    try {
+      await transferPlatformFundsRest(token, {
+        account_id: params.accountId,
+        currency: params.currency,
+        amount: params.amount,
+        direction: params.direction,
+      });
+      setTransferStatus({
+        success: true,
+        message: `Wallet transfer of ${params.amount} ${params.currency.toUpperCase()} completed.`
+      });
+      await fetchWallets(params.currency);
+      await refreshAccounts();
+      return true;
+    } catch (e: unknown) {
+      setTransferStatus({
+        success: false,
+        message: e instanceof Error ? e.message : 'Wallet transfer failed'
+      });
+      return false;
+    } finally {
+      setIsTransferLoading(false);
+    }
+  }, [fetchWallets, refreshAccounts]);
+
+  const executePaymentAgentWithdraw = useCallback((params: {
+    paymentagentLoginid: string;
+    currency: string;
+    amount: number;
+    verificationCode: string;
+    description?: string;
+  }) => {
+    if (authWs.current?.readyState !== WebSocket.OPEN) {
+      setTransferStatus({ success: false, message: 'WebSocket session is offline.' });
+      return;
+    }
+    setIsTransferLoading(true);
+    setTransferStatus(null);
+    authWs.current.send(JSON.stringify({
+      paymentagent_withdraw: 1,
+      paymentagent_loginid: params.paymentagentLoginid.trim(),
+      currency: params.currency.toUpperCase(),
+      amount: Number(params.amount),
+      verification_code: params.verificationCode.trim(),
+      ...(params.description ? { description: params.description } : {}),
+      req_id: nextReqId(),
+    }));
+  }, [nextReqId]);
 
   return { 
     isConnected, 
@@ -1237,12 +1780,33 @@ export const useDeriv = () => {
     error,
     success,
     wallets,
+    walletsError,
     walletTransactions,
     statementTransactions,
     isWalletsLoading,
+    cashierState,
+    verifyEmailState,
+    paymentAgents,
+    isPaymentAgentsLoading,
+    paymentAgentsError,
+    transferAccounts,
+    isTransferLoading,
+    transferStatus,
     fetchWallets,
     fetchWalletTransactions,
     fetchStatement,
+    authorizePaymentScope,
+    requestCashierLink,
+    clearCashierState,
+    sendVerifyEmail,
+    fetchPaymentAgents,
+    fetchTransferAccounts,
+    executeInternalTransfer,
+    executePlatformTransfer,
+    executePaymentAgentWithdraw,
+    clearTransferStatus,
+    refreshAccounts,
+    markKycConfirmed,
     send, 
     login, 
     signup,
@@ -1263,4 +1827,20 @@ export const useDeriv = () => {
     setOnTradeExecuted,
     setOnTradeClosed
   };
+};
+
+type DerivContextValue = ReturnType<typeof useProvideDeriv>;
+const DerivContext = createContext<DerivContextValue | null>(null);
+
+export const DerivProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const value = useProvideDeriv();
+  return React.createElement(DerivContext.Provider, { value }, children);
+};
+
+export const useDeriv = (): DerivContextValue => {
+  const context = useContext(DerivContext);
+  if (!context) {
+    throw new Error('useDeriv must be used within a DerivProvider');
+  }
+  return context;
 };

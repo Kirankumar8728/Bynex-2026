@@ -18,7 +18,9 @@ import {
   Coins,
   ShieldCheck,
   CreditCard,
-  ExternalLink
+  ExternalLink,
+  ArrowRightLeft,
+  KeyRound
 } from 'lucide-react';
 import { useDeriv } from '../hooks/useDeriv';
 import { Wallet, WalletTransaction, WalletTransactionsLinks } from '../src/services/derivApiService';
@@ -30,12 +32,26 @@ interface DerivWalletsViewProps {
 export const DerivWalletsView: React.FC<DerivWalletsViewProps> = ({ setCustomAlert }) => {
   const { 
     account, 
+    availableAccounts,
     wallets, 
     walletTransactions, 
     isWalletsLoading, 
+    walletsError,
+    isTransferLoading,
+    transferStatus,
     fetchWallets, 
-    fetchWalletTransactions 
+    fetchWalletTransactions,
+    authorizePaymentScope,
+    executePlatformTransfer,
+    clearTransferStatus
   } = useDeriv();
+
+  const [transferAccountId, setTransferAccountId] = useState<string>('');
+  const [transferDirection, setTransferDirection] = useState<'from_wallet' | 'to_wallet'>('from_wallet');
+  const [transferAmount, setTransferAmount] = useState<string>('10');
+  const [transferCurrency, setTransferCurrency] = useState<string>('USD');
+
+  const realAccounts = availableAccounts.filter(a => !a.is_virtual);
 
   const [conversionCurrency, setConversionCurrency] = useState<string>('USD');
   const [selectedWalletType, setSelectedWalletType] = useState<string>('main');
@@ -183,6 +199,36 @@ export const DerivWalletsView: React.FC<DerivWalletsViewProps> = ({ setCustomAle
             </div>
           </div>
 
+          {walletsError && (
+            <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <AlertCircle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-xs font-bold text-amber-200">Wallet API Authorization Notice</p>
+                  <p className="text-[11px] text-amber-300/80 mt-0.5">{walletsError}</p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  onClick={authorizePaymentScope}
+                  className="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-black font-extrabold text-xs rounded-xl flex items-center gap-1.5 transition-all"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>Authorize Payment Scope</span>
+                </button>
+                <a
+                  href="https://home.deriv.com/dashboard/deposit?from=portfolio&currency=USD"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3.5 py-2 bg-emerald-500 hover:bg-emerald-600 text-black font-bold text-xs rounded-xl flex items-center gap-1.5 shrink-0"
+                >
+                  <span>Open Deriv Cashier</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            </div>
+          )}
+
           {isWalletsLoading ? (
             <div className="flex flex-col items-center justify-center py-12 bg-[#141922] border border-white/10 rounded-2xl">
               <RefreshCw className="w-8 h-8 text-emerald-400 animate-spin mb-3" />
@@ -196,15 +242,30 @@ export const DerivWalletsView: React.FC<DerivWalletsViewProps> = ({ setCustomAle
               <div>
                 <h4 className="text-base font-semibold text-white">No Wallets Found or Authorization Required</h4>
                 <p className="text-xs text-gray-400 max-w-md mx-auto mt-1">
-                  Ensure you are logged in with your Deriv account with payment access permissions to view official client wallets.
+                  {walletsError
+                    ? walletsError
+                    : account
+                      ? 'No multi-currency wallets returned for this account yet. You can still fund or withdraw directly in the Deriv Cashier portal.'
+                      : 'Sign in with your Deriv account to view your client wallets.'}
                 </p>
               </div>
-              <button
-                onClick={() => fetchWallets(conversionCurrency)}
-                className="px-4 py-2 bg-emerald-500 hover:bg-emerald-600 text-black font-bold text-xs rounded-xl transition-all shadow-lg shadow-emerald-500/20"
-              >
-                Fetch Wallets
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  onClick={() => fetchWallets(conversionCurrency)}
+                  className="px-4 py-2 bg-emerald-500 hover:bg-emerald-600 text-black font-bold text-xs rounded-xl transition-all shadow-lg shadow-emerald-500/20"
+                >
+                  Fetch Wallets
+                </button>
+                {account && (
+                  <button
+                    onClick={authorizePaymentScope}
+                    className="px-4 py-2 bg-white/10 hover:bg-white/15 border border-white/10 text-white font-bold text-xs rounded-xl transition-all flex items-center gap-1.5"
+                  >
+                    <KeyRound className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Authorize Payment Scope</span>
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -303,6 +364,110 @@ export const DerivWalletsView: React.FC<DerivWalletsViewProps> = ({ setCustomAle
                 );
               })}
             </div>
+          )}
+
+          {wallets.length > 0 && realAccounts.length > 0 && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                clearTransferStatus();
+                const targetId = transferAccountId || realAccounts[0]?.loginid;
+                const amt = parseFloat(transferAmount);
+                if (!targetId || !Number.isFinite(amt) || amt <= 0) {
+                  if (setCustomAlert) setCustomAlert('Enter a valid account and positive transfer amount.');
+                  return;
+                }
+                const ok = await executePlatformTransfer({
+                  accountId: targetId,
+                  currency: transferCurrency,
+                  amount: amt,
+                  direction: transferDirection,
+                });
+                if (ok && setCustomAlert) {
+                  setCustomAlert(`Wallet transfer of ${amt} ${transferCurrency} submitted.`);
+                }
+              }}
+              className="bg-[#141922] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-3"
+            >
+              <div className="flex items-center justify-between">
+                <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                  <ArrowRightLeft className="w-4 h-4 text-emerald-400" />
+                  Wallet to Trading Account Transfer
+                </h4>
+                <span className="text-[10px] font-mono text-gray-400 uppercase">POST /wallet/v1/transfers/platforms</span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div>
+                  <label className="text-[10px] text-gray-400 uppercase font-semibold block mb-1">Direction</label>
+                  <select
+                    value={transferDirection}
+                    onChange={(e) => setTransferDirection(e.target.value as 'from_wallet' | 'to_wallet')}
+                    className="w-full bg-[#0b0e14] border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="from_wallet">Wallet → Trading Account</option>
+                    <option value="to_wallet">Trading Account → Wallet</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-[10px] text-gray-400 uppercase font-semibold block mb-1">Trading Account</label>
+                  <select
+                    value={transferAccountId || realAccounts[0]?.loginid || ''}
+                    onChange={(e) => setTransferAccountId(e.target.value)}
+                    className="w-full bg-[#0b0e14] border border-white/10 rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                  >
+                    {realAccounts.map((acc) => (
+                      <option key={acc.loginid} value={acc.loginid}>
+                        {acc.loginid} ({acc.currency})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-[10px] text-gray-400 uppercase font-semibold block mb-1">Currency</label>
+                  <input
+                    type="text"
+                    value={transferCurrency}
+                    onChange={(e) => setTransferCurrency(e.target.value.toUpperCase())}
+                    maxLength={8}
+                    className="w-full bg-[#0b0e14] border border-white/10 rounded-xl px-3 py-2 text-xs text-white font-mono uppercase focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[10px] text-gray-400 uppercase font-semibold block mb-1">Amount</label>
+                  <div className="flex gap-2">
+                    <input
+                      type="number"
+                      min="0.01"
+                      step="any"
+                      value={transferAmount}
+                      onChange={(e) => setTransferAmount(e.target.value)}
+                      className="flex-1 bg-[#0b0e14] border border-white/10 rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                    />
+                    <button
+                      type="submit"
+                      disabled={isTransferLoading}
+                      className="px-4 py-2 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-black font-extrabold text-xs rounded-xl transition-all shrink-0"
+                    >
+                      {isTransferLoading ? 'Sending...' : 'Transfer'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {transferStatus && (
+                <div className={`text-xs font-semibold px-3 py-2 rounded-xl border ${
+                  transferStatus.success
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                    : 'bg-red-500/10 border-red-500/30 text-red-300'
+                }`}>
+                  {transferStatus.message}
+                </div>
+              )}
+            </form>
           )}
         </div>
       )}

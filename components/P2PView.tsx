@@ -475,13 +475,15 @@ export const P2PView: React.FC<P2PViewProps> = ({ account, send, onBackToCashier
             </span>
           </div>
 
-          <button
-            onClick={() => window.open('https://dp2p.deriv.com/', '_blank')}
+          <a
+            href="https://dp2p.deriv.com/"
+            target="_blank"
+            rel="noopener noreferrer"
             className="px-3 py-1 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 rounded-lg text-[10px] font-black uppercase flex items-center gap-1.5 transition-all flex-shrink-0"
           >
             <span>Deriv Portal</span>
             <ExternalLink className="w-3 h-3" />
-          </button>
+          </a>
         </div>
       )}
 
@@ -543,14 +545,16 @@ export const P2PView: React.FC<P2PViewProps> = ({ account, send, onBackToCashier
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            onClick={() => window.open('https://dp2p.deriv.com/', '_blank')}
+          <a
+            href="https://dp2p.deriv.com/"
+            target="_blank"
+            rel="noopener noreferrer"
             className="px-3 py-2 bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/30 rounded-xl text-blue-300 hover:text-white text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all shadow-md"
             title="Open Official Deriv P2P Portal"
           >
             <span>Deriv Portal</span>
             <ExternalLink className="w-3.5 h-3.5" />
-          </button>
+          </a>
 
           <button
             onClick={fetchP2PAdverts}
@@ -835,12 +839,14 @@ export const P2PView: React.FC<P2PViewProps> = ({ account, send, onBackToCashier
               To create your own P2P advertisements on Deriv, complete account identity verification on the Deriv platform.
             </p>
 
-            <button
-              onClick={() => window.open('https://dp2p.deriv.com/', '_blank')}
-              className="w-full py-3 bg-violet-600 hover:bg-violet-500 rounded-2xl font-black text-xs uppercase tracking-wider text-white shadow-lg shadow-violet-600/20"
+            <a
+              href="https://dp2p.deriv.com/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="block w-full py-3 bg-violet-600 hover:bg-violet-500 rounded-2xl font-black text-xs uppercase tracking-wider text-white text-center shadow-lg shadow-violet-600/20"
             >
               Post Advertisement on Deriv
-            </button>
+            </a>
           </div>
         </div>
       )}

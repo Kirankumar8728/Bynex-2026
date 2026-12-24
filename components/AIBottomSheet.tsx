@@ -1,9 +1,11 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Sparkles } from 'lucide-react';
 import { GestureManager } from '../services/GestureManager';
 import { AISignalPanel } from './AISignalPanel';
 import { ChartCache, Candle } from '../services/ChartCache';
+import { ChartStateMachine } from '../services/ChartStateMachine';
+import { TickSubscriptionManager } from '../services/TickSubscriptionManager';
 
 interface AIBottomSheetProps {
   isOpen: boolean;
@@ -21,7 +23,27 @@ export const AIBottomSheet: React.FC<AIBottomSheetProps> = ({
   candles,
 }) => {
   const sheetRef = useRef<HTMLDivElement>(null);
-  const activeCandles = candles || ChartCache.getInstance().getCandles();
+  const [cachedCandles, setCachedCandles] = useState<Candle[]>(() => ChartCache.getInstance().getCandles());
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setCachedCandles([...ChartCache.getInstance().getCandles()]);
+
+    const sm = ChartStateMachine.getInstance();
+    const tsm = TickSubscriptionManager.getInstance();
+    const syncCandles = () => {
+      setCachedCandles([...ChartCache.getInstance().getCandles()]);
+    };
+
+    sm.registerListener(syncCandles);
+    tsm.registerTickListener(syncCandles);
+    return () => {
+      sm.unregisterListener(syncCandles);
+      tsm.unregisterTickListener(syncCandles);
+    };
+  }, [isOpen, symbol, timeframe]);
+
+  const activeCandles = candles && candles.length > 0 ? candles : cachedCandles;
 
   useEffect(() => {
     if (isOpen && sheetRef.current) {

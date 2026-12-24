@@ -26,34 +26,16 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   ohlc,
   crosshairData
 }) => {
-  const [latency, setLatency] = useState<number>(15);
-
-  useEffect(() => {
-    if (!isConnected) return;
-    const interval = setInterval(() => {
-      // Generate a realistic minor fluctuate latency between 8ms and 32ms
-      setLatency(Math.floor(Math.random() * (32 - 8) + 8));
-    }, 5000);
-    return () => clearInterval(interval);
-  }, [isConnected]);
-
   return (
-    <div className="h-7 bg-[#0b0e14] border-t border-white/5 flex items-center justify-between px-3 text-[10px] font-bold text-gray-500 select-none flex-shrink-0">
-      {/* Left section: WebSocket & telemetries */}
-      <div className="flex items-center gap-4">
+    <div className="h-7 bg-[#0b0e14] border-t border-white/5 flex items-center justify-between gap-3 px-3 text-[10px] font-bold text-gray-500 select-none flex-shrink-0 overflow-x-auto no-scrollbar whitespace-nowrap">
+      {/* Left section: WebSocket & symbol */}
+      <div className="flex items-center gap-3 sm:gap-4 flex-shrink-0">
         <div className="flex items-center gap-1.5">
           <span className={`w-1.5 h-1.5 rounded-full ${isConnected ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`} />
           <span className="uppercase text-[9px] font-black tracking-wider text-gray-400">
-            {isConnected ? 'Deriv WS Connected' : 'WS Disconnected'}
+            {isConnected ? 'Deriv WS' : 'Offline'}
           </span>
         </div>
-
-        {isConnected && (
-          <div className="flex items-center gap-1">
-            <Radio className="w-3 h-3 text-gray-600" />
-            <span className="font-mono tabular-nums text-gray-400">{latency}ms</span>
-          </div>
-        )}
 
         <div className="hidden md:flex items-center gap-1.5">
           <span className="uppercase text-[9px] font-black tracking-wider">Symbol:</span>
@@ -68,7 +50,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
 
       {/* Middle section: Real-time OHLC */}
       {ohlc && (
-        <div className="flex items-center gap-2.5 font-mono text-[9px] tabular-nums">
+        <div className="flex items-center gap-2 sm:gap-2.5 font-mono text-[9px] tabular-nums flex-shrink-0">
           <div className="flex gap-1">
             <span className="text-gray-600 font-bold uppercase">O:</span>
             <span className="text-white font-black">{ohlc.open.toFixed(4)}</span>
@@ -89,7 +71,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       )}
 
       {/* Right section: Cursor coordinates & status */}
-      <div className="flex items-center gap-4">
+      <div className="hidden sm:flex items-center gap-4 flex-shrink-0">
         {crosshairData && (
           <div className="flex items-center gap-3 font-mono text-white text-[9px] tabular-nums bg-white/5 px-2 py-0.5 rounded">
             {crosshairData.price !== undefined && (

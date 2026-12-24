@@ -3,7 +3,7 @@
 // Centralized authentication logic for Deriv OAuth and Firebase
 // ============================================================================
 
-import { getRedirectUri, generateAuthUrl, exchangeCodeForToken } from './derivApiService';
+import { getRedirectUri, generateAuthUrl, exchangeCodeForToken, buildScopeWithPayment } from './derivApiService';
 
 // -- Type Definitions --
 export interface DerivAuthState {
@@ -178,7 +178,7 @@ export const clearOAuthState = () => {
   logDev('OAuth cleanup completed');
 };
 
-export const initiateOAuthFlow = async (action: 'login' | 'signup') => {
+export const initiateOAuthFlow = async (action: 'login' | 'signup', scopeOverride?: string) => {
   try {
     const verifier = generateRandomString(128);
     const challenge = await generateCodeChallenge(verifier);
@@ -209,7 +209,8 @@ export const initiateOAuthFlow = async (action: 'login' | 'signup') => {
       codeChallenge: challenge,
       state: state,
       redirectUri: redirectUri,
-      action: action
+      action: action,
+      scopeOverride: scopeOverride,
     });
 
     // Full-page redirect
@@ -220,6 +221,10 @@ export const initiateOAuthFlow = async (action: 'login' | 'signup') => {
     console.error(`[Auth Service] Could not initiate ${action}`, error);
     throw error;
   }
+};
+
+export const initiatePaymentScopeAuth = async () => {
+  return initiateOAuthFlow('login', buildScopeWithPayment());
 };
 
 export const handleOAuthCallback = async (

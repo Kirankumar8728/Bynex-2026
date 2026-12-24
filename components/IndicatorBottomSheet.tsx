@@ -25,6 +25,7 @@ export const IndicatorBottomSheet: React.FC<IndicatorBottomSheetProps> = ({ isOp
   const [activeCategory, setActiveCategory] = useState<string>('all');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [paramInput, setParamInput] = useState<string>('');
+  const [paramError, setParamError] = useState<string | null>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
 
   const categories = ['all', 'favorites', 'Trend', 'Oscillators', 'Volume', 'Volatility'];
@@ -37,17 +38,35 @@ export const IndicatorBottomSheet: React.FC<IndicatorBottomSheetProps> = ({ isOp
 
   const handleEditClick = (id: string, currentParams: any) => {
     setEditingId(id);
+    setParamError(null);
     setParamInput(JSON.stringify(currentParams || []));
   };
 
   const handleSaveParams = (id: string) => {
-    try {
-      const parsed = JSON.parse(paramInput);
-      setParams(id, parsed);
-      setEditingId(null);
-    } catch (e) {
-      alert('Invalid parameters format. Must be a valid JSON array.');
+    const raw = paramInput.trim();
+    if (!raw) {
+      setParamError('Enter at least one numeric parameter (e.g. 14 or [14, 20]).');
+      return;
     }
+
+    let parsed: unknown;
+    try {
+      parsed = raw.startsWith('[')
+        ? JSON.parse(raw)
+        : raw.split(',').map((s) => Number(s.trim()));
+    } catch {
+      setParamError('Invalid format. Use numbers like 14, 20 or [14, 20].');
+      return;
+    }
+
+    if (!Array.isArray(parsed) || parsed.length === 0 || parsed.some((v) => typeof v !== 'number' || !Number.isFinite(v) || v <= 0)) {
+      setParamError('Parameters must be positive numbers (e.g. 14, 20).');
+      return;
+    }
+
+    setParamError(null);
+    setParams(id, parsed);
+    setEditingId(null);
   };
 
   // Register swipe-down listener
@@ -173,13 +192,16 @@ export const IndicatorBottomSheet: React.FC<IndicatorBottomSheetProps> = ({ isOp
                     {editingId === ind.id && (
                       <div className="space-y-2 border-t border-white/5 pt-2 animate-in fade-in duration-100">
                         <p className="text-[8px] font-bold text-gray-500 uppercase">
-                          Values (JSON array format, e.g. [14, 20]):
+                          Values (e.g. 14, 20 or [14, 20]):
                         </p>
                         <div className="flex gap-2">
                           <input
                             type="text"
                             value={paramInput}
-                            onChange={(e) => setParamInput(e.target.value)}
+                            onChange={(e) => {
+                              setParamInput(e.target.value);
+                              if (paramError) setParamError(null);
+                            }}
                             className="flex-1 bg-black/40 border border-white/10 rounded-lg px-2.5 py-1 text-[11px] font-mono font-bold outline-none focus:border-red-500/50 text-white"
                           />
                           <button
@@ -189,6 +211,9 @@ export const IndicatorBottomSheet: React.FC<IndicatorBottomSheetProps> = ({ isOp
                             Apply
                           </button>
                         </div>
+                        {paramError && (
+                          <p className="text-[9px] font-semibold text-red-400">{paramError}</p>
+                        )}
                       </div>
                     )}
                   </div>

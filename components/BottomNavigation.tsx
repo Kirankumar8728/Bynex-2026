@@ -53,11 +53,15 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({
     >
       {navItems.map((item) => {
         const isActive = currentView === item.id;
+        const isHistory = item.id === AppView.HISTORY;
+        const activeLabel = `${openPositionsCount} Active Trade${openPositionsCount === 1 ? '' : 's'}`;
         return (
           <button
             key={item.id}
             onClick={() => onViewChange(item.id)}
-            className="flex-1 flex flex-col items-center justify-center gap-1.5 h-full relative text-gray-500 hover:text-white transition-all active:scale-95"
+            title={isHistory ? `${item.label} (${activeLabel})` : item.label}
+            aria-label={isHistory ? `${item.label}, ${activeLabel}` : item.label}
+            className="flex-1 flex flex-col items-center justify-center gap-1.5 h-full relative text-gray-500 hover:text-white transition-all active:scale-95 group"
             id={`nav-tab-${item.label.toLowerCase()}`}
           >
             {/* Active Indicator Background Ripple */}
@@ -74,8 +78,8 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({
 
               {/* Badge Counter */}
               {item.badge !== undefined && (
-                <span className="absolute -top-1.5 -right-1.5 bg-red-600 text-white text-[8px] font-black rounded-full h-4 w-4 flex items-center justify-center border border-[#141922] tabular-nums">
-                  {item.badge}
+                <span className="absolute -top-1.5 -right-2 bg-red-600 text-white text-[8px] font-black rounded-full min-w-[16px] h-4 px-1 flex items-center justify-center border border-[#141922] tabular-nums shadow">
+                  {item.badge > 99 ? '99+' : item.badge}
                 </span>
               )}
             </div>

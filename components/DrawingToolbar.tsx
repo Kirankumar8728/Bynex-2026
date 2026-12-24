@@ -80,7 +80,7 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({ drawingMode, set
         { id: 'vertical', name: 'Vertical Line', icon: Milestone, shortcut: 'Alt+V', klineOverlay: 'verticalLine' },
         { id: 'arrow', name: 'Arrow Line', icon: ArrowRight, shortcut: 'Alt+A', klineOverlay: 'arrow' },
         { id: 'priceChannel', name: 'Parallel Channel', icon: Columns, shortcut: 'Alt+P', klineOverlay: 'priceChannelLine' },
-        { id: 'parallelLine', name: 'Regression Channel', icon: Rows, shortcut: 'Alt+K', klineOverlay: 'parallelLine' }
+        { id: 'parallelLine', name: 'Regression Channel', icon: Rows, shortcut: 'Alt+K', klineOverlay: 'parallelStraightLine' }
       ]
     },
     {
@@ -144,7 +144,7 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({ drawingMode, set
   };
 
   return (
-    <div className="w-11 bg-[#0b0e14] border-r border-white/5 flex flex-col justify-between items-center py-2 flex-shrink-0 relative z-50 h-full overflow-y-auto no-scrollbar">
+    <div className="hidden md:flex w-11 bg-[#0b0e14] border-r border-white/5 flex-col justify-between items-center py-2 flex-shrink-0 relative z-50 h-full overflow-y-auto no-scrollbar">
       {/* Top section: Drawing Tools */}
       <div className="flex flex-col gap-1.5 w-full px-1">
         {groups.map(group => {
@@ -156,7 +156,8 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({ drawingMode, set
               <button
                 onClick={(e) => {
                   const rect = e.currentTarget.getBoundingClientRect();
-                  setActiveGroupTop(rect.top);
+                  const maxTop = typeof window !== 'undefined' ? Math.max(56, window.innerHeight - 280) : rect.top;
+                  setActiveGroupTop(Math.max(56, Math.min(maxTop, rect.top)));
                   setActiveGroup(activeGroup === group.id ? null : group.id);
                 }}
                 className={`w-9 h-9 rounded-lg flex items-center justify-center transition-all border ${

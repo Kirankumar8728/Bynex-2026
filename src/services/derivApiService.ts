@@ -35,6 +35,36 @@ export const OAUTH_SCOPE = (
   import.meta.env.VITE_DERIV_SCOPE || 'trade account_manage'
 ).trim();
 
+export const hasPaymentScopeConfigured = (): boolean => {
+  return OAUTH_SCOPE.split(/\s+/).filter(Boolean).includes('payment');
+};
+
+export const buildScopeWithPayment = (baseScope: string = OAUTH_SCOPE): string => {
+  const tokens = baseScope.split(/\s+/).filter(Boolean);
+  if (!tokens.includes('payment')) {
+    tokens.push('payment');
+  }
+  return tokens.join(' ');
+};
+
+/**
+ * Strictly validates that an external or API-supplied URL uses HTTPS protocol.
+ */
+export const validateSafeHttpsUrl = (rawUrl?: string | null): string | null => {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+};
+
 /**
  * Dynamically determines the redirect URI based on current environment.
  */
@@ -262,7 +292,7 @@ export const createRealAccountRest = async (
 };
 
 // ============================================================================
-// Deriv Wallet Management (REST APIs)
+// Deriv Wallet Management & Payments (REST APIs)
 // Specifications: https://developers.deriv.com/llms/wallet-list.md
 // and https://developers.deriv.com/llms/wallet-transactions.md
 // Requires OAuth scope: `payment`
@@ -330,6 +360,30 @@ export interface WalletTransactionsResponse {
   links?: WalletTransactionsLinks;
 }
 
+export interface PaymentAgent {
+  name: string;
+  paymentagent_loginid: string;
+  currencies: string;
+  deposit_commission?: string | number;
+  withdrawal_commission?: string | number;
+  min_withdrawal?: string | number;
+  max_withdrawal?: string | number;
+  summary?: string;
+  further_information?: string;
+  supported_payment_methods?: Array<{ payment_method?: string } | string>;
+  urls?: Array<{ url?: string } | string>;
+  phone_numbers?: Array<{ phone_number?: string } | string>;
+  email?: string;
+}
+
+export interface PlatformTransferParams {
+  account_id: string;
+  amount: string | number;
+  currency: string;
+  direction: 'from_wallet' | 'to_wallet';
+  request_id?: string;
+}
+
 /**
  * Lists wallets for the authenticated client using GET /wallet/v1/wallets
  */
@@ -357,6 +411,76 @@ export const getWalletList = async (
   } catch (error: unknown) {
     if (error instanceof DerivApiError) throw error;
     throw new DerivApiError(error instanceof Error ? error.message : 'Network error fetching wallet list');
+  }
+};
+
+/**
+ * Transfers funds between main Wallet and a Trading Platform account via POST /wallet/v1/transfers/platforms
+ */
+export const transferPlatformFundsRest = async (
+  token: string,
+  params: PlatformTransferParams
+): Promise<Record<string, unknown>> => {
+  try {
+    const reqId = params.request_id || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `tr_${Date.now()}`);
+    const response = await fetch(`${API_BASE_URL}/wallet/v1/transfers/platforms`, {
+      method: 'POST',
+      headers: getAuthHeaders(token, { includeContentType: true }),
+      body: JSON.stringify({
+        account_id: params.account_id,
+        amount: Number(params.amount),
+        currency: params.currency.toUpperCase(),
+        direction: params.direction,
+        request_id: reqId,
+      }),
+    });
+
+    if (!response.ok) {
+      throw await parseRestError(response, 'Failed to execute wallet transfer');
+    }
+
+    return await response.json();
+  } catch (error: unknown) {
+    if (error instanceof DerivApiError) throw error;
+    throw new DerivApiError(error instanceof Error ? error.message : 'Network error executing wallet transfer');
+  }
+};
+
+/**
+ * Lists authorized Deriv Payment Agents via GET /payment-agents/v1/agents
+ */
+export const getPaymentAgentsRest = async (
+  token: string,
+  params: { currency?: string; country?: string; page?: number; per_page?: number } = {}
+): Promise<PaymentAgent[]> => {
+  try {
+    const url = new URL(`${API_BASE_URL}/payment-agents/v1/agents`);
+    if (params.currency) url.searchParams.set('currency', params.currency.toUpperCase());
+    if (params.country) url.searchParams.set('country', params.country.toLowerCase());
+    if (params.page) url.searchParams.set('page', String(params.page));
+    if (params.per_page) url.searchParams.set('per_page', String(params.per_page));
+
+    const response = await fetch(url.toString(), {
+      method: 'GET',
+      headers: getAuthHeaders(token),
+    });
+
+    if (!response.ok) {
+      throw await parseRestError(response, 'Failed to fetch payment agents');
+    }
+
+    const json = await response.json();
+    const list = Array.isArray(json?.data?.list)
+      ? json.data.list
+      : Array.isArray(json?.data?.agents)
+        ? json.data.agents
+        : Array.isArray(json?.data)
+          ? json.data
+          : [];
+    return list as PaymentAgent[];
+  } catch (error: unknown) {
+    if (error instanceof DerivApiError) throw error;
+    throw new DerivApiError(error instanceof Error ? error.message : 'Network error fetching payment agents');
   }
 };
 
@@ -422,6 +546,7 @@ export const generateAuthUrl = (params: {
   state: string;
   redirectUri?: string;
   action?: 'login' | 'signup';
+  scopeOverride?: string;
 }) => {
   const finalRedirectUri = params.redirectUri || getRedirectUri();
   const url = new URL('https://auth.deriv.com/oauth2/auth');
@@ -431,7 +556,7 @@ export const generateAuthUrl = (params: {
     response_type: 'code',
     client_id: OAUTH_CLIENT_ID,
     redirect_uri: finalRedirectUri,
-    scope: OAUTH_SCOPE,
+    scope: (params.scopeOverride || OAUTH_SCOPE).trim(),
     state: params.state,
     code_challenge: params.codeChallenge,
     code_challenge_method: 'S256',

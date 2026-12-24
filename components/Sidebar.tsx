@@ -25,6 +25,7 @@ interface SidebarProps {
   theme: 'dark' | 'light';
   onThemeToggle: () => void;
   username?: string;
+  openPositionsCount?: number;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -34,7 +35,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onLogout,
   theme,
   onThemeToggle,
-  username = 'Trader'
+  username = 'Trader',
+  openPositionsCount = 0
 }) => {
   const [isCollapsed, setIsCollapsed] = useState(() => {
     if (typeof window !== 'undefined') {
@@ -60,7 +62,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     <motion.div
       animate={{ width: isCollapsed ? 72 : 240 }}
       transition={{ type: 'spring', stiffness: 300, damping: 25 }}
-      className="hidden md:flex flex-col h-full bg-[#0c0f17] border-r border-white/5 flex-shrink-0 z-30 select-none relative justify-between overflow-hidden"
+      className="hidden md:flex flex-col h-full bg-[#0c0f17] border-r border-white/5 flex-shrink-0 z-30 select-none relative justify-between overflow-visible"
     >
       {/* Header section with branding */}
       <div className="flex flex-col">
@@ -107,10 +109,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="px-3 py-4 space-y-1">
           {menuItems.map((item) => {
             const isActive = currentView === item.id;
+            const isHistory = item.id === AppView.HISTORY;
+            const activeLabel = `${openPositionsCount} Active Trade${openPositionsCount === 1 ? '' : 's'}`;
             return (
               <button
                 key={item.id}
                 onClick={() => onViewChange(item.id)}
+                title={isHistory ? `${item.label} (${activeLabel})` : item.label}
+                aria-label={isHistory ? `${item.label}, ${activeLabel}` : item.label}
                 className={`w-full flex items-center gap-3.5 h-[44px] px-3.5 rounded-xl transition-all relative group ${
                   isActive 
                     ? 'bg-red-600/10 text-red-500 border border-red-500/20 font-bold' 
@@ -125,8 +131,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   />
                 )}
                 
-                <div className={`transition-transform duration-200 ${isActive ? 'scale-105' : 'group-hover:scale-105'}`}>
+                <div className={`relative flex-shrink-0 transition-transform duration-200 ${isActive ? 'scale-105' : 'group-hover:scale-105'}`}>
                   {item.icon}
+                  {isHistory && isCollapsed && openPositionsCount > 0 && (
+                    <span className="absolute -top-1.5 -right-2 min-w-[16px] h-[16px] px-1 bg-red-600 text-white text-[9px] font-black rounded-full flex items-center justify-center border border-[#0c0f17] tabular-nums shadow">
+                      {openPositionsCount > 99 ? '99+' : openPositionsCount}
+                    </span>
+                  )}
                 </div>
 
                 {!isCollapsed && (
@@ -134,16 +145,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
                     exit={{ opacity: 0 }}
-                    className="text-xs font-medium uppercase tracking-wide truncate"
+                    className="text-xs font-medium uppercase tracking-wide truncate flex-1 text-left"
                   >
                     {item.label}
                   </motion.span>
                 )}
 
+                {!isCollapsed && isHistory && openPositionsCount > 0 && (
+                  <span className="ml-auto min-w-[20px] h-[20px] px-1.5 rounded-full bg-red-600 text-white text-[10px] font-black flex items-center justify-center tabular-nums shadow-sm">
+                    {openPositionsCount > 99 ? '99+' : openPositionsCount}
+                  </span>
+                )}
+
+                {/* Expanded History Hover Indicator */}
+                {!isCollapsed && isHistory && (
+                  <div className="absolute left-full ml-2 px-2.5 py-1.5 bg-[#0b0e14] rounded-lg text-[10px] font-bold uppercase text-white opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-150 whitespace-nowrap translate-x-1 group-hover:translate-x-0 border border-white/10 shadow-2xl z-50 flex items-center gap-1.5">
+                    <span className={`w-1.5 h-1.5 rounded-full ${openPositionsCount > 0 ? 'bg-emerald-400 animate-pulse' : 'bg-gray-500'}`} />
+                    <span>{activeLabel}</span>
+                  </div>
+                )}
+
                 {/* Collapsed Tooltip */}
                 {isCollapsed && (
-                  <div className="absolute left-16 px-2.5 py-1.5 bg-black rounded-lg text-[10px] font-bold uppercase text-white opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-200 whitespace-nowrap translate-x-2 group-hover:translate-x-0 border border-white/5 shadow-2xl z-50">
-                    {item.label}
+                  <div className="absolute left-16 px-2.5 py-1.5 bg-black rounded-lg text-[10px] font-bold uppercase text-white opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-200 whitespace-nowrap translate-x-2 group-hover:translate-x-0 border border-white/10 shadow-2xl z-50 flex items-center gap-1.5">
+                    <span>{item.label}</span>
+                    {isHistory && (
+                      <span className={`px-1.5 py-0.5 rounded-md text-[9px] tabular-nums ${openPositionsCount > 0 ? 'bg-red-600 text-white' : 'bg-white/10 text-gray-400'}`}>
+                        {activeLabel}
+                      </span>
+                    )}
                   </div>
                 )}
               </button>

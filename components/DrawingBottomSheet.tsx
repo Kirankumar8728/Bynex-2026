@@ -3,7 +3,7 @@ import { useDrawings } from '../hooks/useDrawings';
 import { 
   X, Crosshair, MousePointer, TrendingUp, Minus, Milestone, ArrowUpRight, ArrowRight, Columns, Rows,
   Sigma, Orbit, Square, Circle, Triangle, Type, Brush, Highlighter, Eraser,
-  Undo, Redo, Lock, EyeOff, Trash2, ChevronDown, ChevronUp, PencilRuler
+  Undo, Redo, Lock, Eye, EyeOff, Trash2, ChevronDown, ChevronUp, PencilRuler
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { GestureManager } from '../services/GestureManager';
@@ -22,12 +22,16 @@ export const DrawingBottomSheet: React.FC<DrawingBottomSheetProps> = ({
   setDrawingMode,
 }) => {
   const {
+    drawings,
     undo,
     redo,
     clearAll,
     lockAll,
     hideAll,
+    showAll,
   } = useDrawings();
+
+  const areAllHidden = drawings.length > 0 && drawings.every(d => !d.visible);
 
   const [expandedCategory, setExpandedCategory] = useState<string | null>('trend');
   const sheetRef = useRef<HTMLDivElement>(null);
@@ -182,11 +186,24 @@ export const DrawingBottomSheet: React.FC<DrawingBottomSheetProps> = ({
               <span className="text-[7.5px] font-black uppercase tracking-wider text-gray-500">Lock All</span>
             </button>
             <button
-              onClick={() => { hideAll(); onClose(); }}
-              className="flex flex-col items-center justify-center p-2 rounded-xl bg-[#141922] hover:bg-white/5 text-gray-400 hover:text-white transition-colors h-14"
+              onClick={() => {
+                if (areAllHidden) {
+                  showAll();
+                } else {
+                  hideAll();
+                }
+                onClose();
+              }}
+              className={`flex flex-col items-center justify-center p-2 rounded-xl transition-colors h-14 ${
+                areAllHidden
+                  ? 'bg-red-600/15 border border-red-500/20 text-red-400'
+                  : 'bg-[#141922] hover:bg-white/5 text-gray-400 hover:text-white'
+              }`}
             >
-              <EyeOff className="w-4 h-4 mb-1" />
-              <span className="text-[7.5px] font-black uppercase tracking-wider text-gray-500">Hide All</span>
+              {areAllHidden ? <Eye className="w-4 h-4 mb-1" /> : <EyeOff className="w-4 h-4 mb-1" />}
+              <span className="text-[7.5px] font-black uppercase tracking-wider text-gray-500">
+                {areAllHidden ? 'Show All' : 'Hide All'}
+              </span>
             </button>
             <button
               onClick={() => { clearAll(); onClose(); }}

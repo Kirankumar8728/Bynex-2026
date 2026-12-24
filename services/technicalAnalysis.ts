@@ -74,34 +74,38 @@ function calculateEMA(data: number[], period: number): number[] {
 }
 
 function calculateRSI(closes: number[], period = 14): number[] {
+  if (closes.length < 2) {
+    return closes.map(() => 50);
+  }
+  const effPeriod = Math.min(Math.max(1, period), closes.length - 1);
   const rsi: number[] = [];
   let gains = 0;
   let losses = 0;
 
-  for (let i = 1; i <= period; i++) {
+  for (let i = 1; i <= effPeriod; i++) {
     const diff = closes[i] - closes[i - 1];
     if (diff >= 0) gains += diff;
     else losses += Math.abs(diff);
   }
 
-  let avgGain = gains / period;
-  let avgLoss = losses / period;
+  let avgGain = gains / effPeriod;
+  let avgLoss = losses / effPeriod;
 
   for (let i = 0; i < closes.length; i++) {
-    if (i < period) {
+    if (i < effPeriod) {
       rsi.push(50);
-    } else if (i === period) {
-      const rs = avgLoss === 0 ? 100 : avgGain / avgLoss;
+    } else if (i === effPeriod) {
+      const rs = avgLoss === 0 ? (avgGain === 0 ? 1 : 100) : avgGain / avgLoss;
       rsi.push(100 - 100 / (1 + rs));
     } else {
       const diff = closes[i] - closes[i - 1];
       const gain = diff >= 0 ? diff : 0;
       const loss = diff < 0 ? Math.abs(diff) : 0;
 
-      avgGain = (avgGain * (period - 1) + gain) / period;
-      avgLoss = (avgLoss * (period - 1) + loss) / period;
+      avgGain = (avgGain * (effPeriod - 1) + gain) / effPeriod;
+      avgLoss = (avgLoss * (effPeriod - 1) + loss) / effPeriod;
 
-      const rs = avgLoss === 0 ? 100 : avgGain / avgLoss;
+      const rs = avgLoss === 0 ? (avgGain === 0 ? 1 : 100) : avgGain / avgLoss;
       rsi.push(100 - 100 / (1 + rs));
     }
   }
@@ -160,13 +164,14 @@ function calculateATR(candles: CandleData[], period = 14): number[] {
 }
 
 function calculateStochastic(candles: CandleData[], period = 14): { k: number[]; d: number[] } {
+  const effPeriod = Math.min(Math.max(1, period), Math.max(1, candles.length));
   const k: number[] = [];
 
   for (let i = 0; i < candles.length; i++) {
-    if (i < period - 1) {
+    if (i < effPeriod - 1) {
       k.push(50);
     } else {
-      const slice = candles.slice(i - period + 1, i + 1);
+      const slice = candles.slice(i - effPeriod + 1, i + 1);
       const lowestLow = Math.min(...slice.map(c => c.low));
       const highestHigh = Math.max(...slice.map(c => c.high));
       const denom = highestHigh - lowestLow;
@@ -175,7 +180,7 @@ function calculateStochastic(candles: CandleData[], period = 14): { k: number[];
     }
   }
 
-  const d = calculateSMA(k, 3);
+  const d = calculateSMA(k, Math.min(3, Math.max(1, candles.length)));
   return { k, d };
 }
 
@@ -261,19 +266,44 @@ export function analyzeMarketData(
     throw new Error('No candle data available for analysis.');
   }
 
-  const closes = candles.map(c => Number(c.close));
+  const validCandles = candles
+    .map(c => ({
+      open: Number(c.open),
+      high: Number(c.high),
+      low: Number(c.low),
+      close: Number(c.close),
+      timestamp: c.timestamp,
+    }))
+    .filter(c => Number.isFinite(c.open) && Number.isFinite(c.high) && Number.isFinite(c.low) && Number.isFinite(c.close));
+
+  if (validCandles.length < 2) {
+    return {
+      action: 'HOLD',
+      trend: 'Insufficient History',
+      confidence: 50,
+      reasoning: ['Waiting for at least 2 completed candles to compute momentum and trend indicators.'],
+      suggestedDuration: tradeIn && tradeIn !== 'Any Time' ? tradeIn : '1Min',
+      trendDirection: 'Collecting Data',
+      momentum: 'Neutral (RSI 50.0)',
+      volatility: 'Measuring...',
+      priceAction: 'Initial Bar',
+      timeframeSignals: [],
+    };
+  }
+
+  const closes = validCandles.map(c => c.close);
   const len = closes.length;
   const lastClose = closes[len - 1];
 
   // Calculate Indicators
-  const ema9 = calculateEMA(closes, 9);
-  const ema21 = calculateEMA(closes, 21);
+  const ema9 = calculateEMA(closes, Math.min(9, len));
+  const ema21 = calculateEMA(closes, Math.min(21, len));
   const ema50 = calculateEMA(closes, Math.min(50, len));
   const rsi = calculateRSI(closes, 14);
   const macd = calculateMACD(closes);
   const bb = calculateBollingerBands(closes, Math.min(20, len));
-  const atr = calculateATR(candles, 14);
-  const stoch = calculateStochastic(candles, 14);
+  const atr = calculateATR(validCandles, Math.min(14, len));
+  const stoch = calculateStochastic(validCandles, 14);
 
   const currentEMA9 = ema9[len - 1];
   const currentEMA21 = ema21[len - 1];
@@ -346,7 +376,7 @@ export function analyzeMarketData(
   }
 
   // 4. Price Action & Pattern
-  const patternInfo = detectCandlestickPattern(candles);
+  const patternInfo = detectCandlestickPattern(validCandles);
   const priceAction = `${patternInfo.pattern} (${patternInfo.bias})`;
 
   // Total Composite Score
@@ -421,11 +451,14 @@ export function analyzeMarketData(
       primaryAction = bestSignal.action;
       primaryConfidence = bestSignal.confidence;
       suggestedDuration = `${bestSignal.duration} (Custom Auto)`;
+    } else if (Math.abs(totalScore) >= 8) {
+      primaryAction = totalScore > 0 ? 'BUY' : 'SELL';
+      primaryConfidence = Math.min(82, Math.max(66, 65 + Math.abs(totalScore)));
+      suggestedDuration = '2Min (Moderate Bias)';
     } else {
-      // Force actionable signal based on composite bias if all show HOLD
-      primaryAction = totalScore >= 0 ? 'BUY' : 'SELL';
-      primaryConfidence = Math.min(96, Math.max(78, 75 + Math.abs(totalScore)));
-      suggestedDuration = '2Min (Custom Auto)';
+      primaryAction = 'HOLD';
+      primaryConfidence = 52;
+      suggestedDuration = 'No Clear Setup';
     }
   }
 

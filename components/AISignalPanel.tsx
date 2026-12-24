@@ -60,9 +60,10 @@ export const AISignalPanel: React.FC<AISignalPanelProps> = ({ symbol, timeframe,
     return exactMappings[sym] || sym;
   };
 
+  const hasReadyCandles = Boolean(candles && candles.length >= 2);
+
   const handleAnalyze = async () => {
-    if (!candles || candles.length === 0) {
-      setError('No market candle data available to analyze.');
+    if (!candles || candles.length < 2) {
       return;
     }
 
@@ -78,7 +79,7 @@ export const AISignalPanel: React.FC<AISignalPanelProps> = ({ symbol, timeframe,
         body: JSON.stringify({
           symbol: getSymbolDisplayName(symbol),
           timeframe,
-          candles: candles.slice(-50), // Send last 50 candles to optimize context and tokens
+          candles: candles.slice(-50), // Send last 50 candles to optimize context
           tradeIn,
         }),
       });
@@ -92,16 +93,21 @@ export const AISignalPanel: React.FC<AISignalPanelProps> = ({ symbol, timeframe,
       setLastAnalyzedAt(new Date().toLocaleTimeString());
     } catch (err: any) {
       console.error('[AI ANALYZE ERROR]', err);
-      setError(err.message || 'Error communicating with AI service.');
+      setError(err.message || 'Error communicating with analysis service.');
     } finally {
       setLoading(false);
     }
   };
 
-  // Run automatically when the symbol, timeframe, or trade duration is changed
+  // Run automatically when symbol, timeframe, trade horizon changes AND candles are ready
   useEffect(() => {
-    handleAnalyze();
-  }, [symbol, timeframe, tradeIn]);
+    if (hasReadyCandles) {
+      handleAnalyze();
+    } else {
+      setAnalysis(null);
+      setError(null);
+    }
+  }, [symbol, timeframe, tradeIn, hasReadyCandles]);
 
   return (
     <div className="p-4 space-y-4 h-full flex flex-col min-h-0 text-gray-300 overflow-y-auto no-scrollbar">
@@ -162,7 +168,7 @@ export const AISignalPanel: React.FC<AISignalPanelProps> = ({ symbol, timeframe,
           <div className="text-center space-y-1 px-4">
             <p className="text-xs font-black uppercase text-white tracking-wider animate-pulse">Running AI Engine...</p>
             <p className="text-[9px] text-gray-500 font-bold uppercase">
-              Analyzing latest candles using Gemini
+              Running technical price-action engine
             </p>
           </div>
         </div>
@@ -448,18 +454,24 @@ export const AISignalPanel: React.FC<AISignalPanelProps> = ({ symbol, timeframe,
         <div className="flex-1 flex flex-col items-center justify-center py-12 text-center space-y-4">
           <Brain className="w-10 h-10 text-gray-600 animate-pulse" />
           <div className="space-y-1">
-            <h4 className="text-xs font-black uppercase text-white">No active signal</h4>
+            <h4 className="text-xs font-black uppercase text-white">
+              {hasReadyCandles ? 'No active signal' : 'Loading chart candles...'}
+            </h4>
             <p className="text-[10px] text-gray-500 font-bold uppercase px-4">
-              Tap below to run Gemini AI analysis on current market candlesticks
+              {hasReadyCandles
+                ? 'Tap below to run multi-indicator technical analysis on current candlesticks'
+                : 'Waiting for historical candle feed before computing technical signals'}
             </p>
           </div>
-          <button
-            onClick={handleAnalyze}
-            className="px-5 py-2.5 bg-violet-600 hover:bg-violet-700 text-white rounded-2xl text-[10px] font-black uppercase tracking-wider shadow-lg shadow-violet-600/20 transition-all flex items-center gap-1.5"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Analyze Market
-          </button>
+          {hasReadyCandles && (
+            <button
+              onClick={handleAnalyze}
+              className="px-5 py-2.5 bg-violet-600 hover:bg-violet-700 text-white rounded-2xl text-[10px] font-black uppercase tracking-wider shadow-lg shadow-violet-600/20 transition-all flex items-center gap-1.5"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Analyze Market
+            </button>
+          )}
         </div>
       )}
     </div>

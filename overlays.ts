@@ -9,12 +9,16 @@ export const registerCustomOverlays = () => {
     needDefaultPointFigure: true,
     needDefaultXAxisFigure: true,
     needDefaultYAxisFigure: true,
-    createPointFigures: ({ coordinates }) => {
+    createPointFigures: ({ coordinates, overlay }) => {
       if (coordinates.length > 0) {
         const x1 = coordinates[0].x;
         const y1 = coordinates[0].y;
         const x2 = coordinates[1]?.x ?? x1;
         const y2 = coordinates[1]?.y ?? y1;
+        const lineColor = (overlay as any).styles?.line?.color || '#ef4444';
+        const lineSize = (overlay as any).styles?.line?.size || 2;
+        const lineStyle = (overlay as any).styles?.line?.style || 'solid';
+        const styleObj = { color: lineColor, size: lineSize, style: lineStyle };
         
         const figures: any[] = [
           {
@@ -24,13 +28,14 @@ export const registerCustomOverlays = () => {
                 { x: x1, y: y1 },
                 { x: x2, y: y2 }
               ]
-            }
+            },
+            style: styleObj
           }
         ];
 
         if (coordinates.length === 2) {
           const angle = Math.atan2(y2 - y1, x2 - x1);
-          const headLength = 10;
+          const headLength = Math.max(10, lineSize * 4);
           
           figures.push(
             {
@@ -43,7 +48,8 @@ export const registerCustomOverlays = () => {
                     y: y2 - headLength * Math.sin(angle - Math.PI / 6)
                   }
                 ]
-              }
+              },
+              style: styleObj
             },
             {
               type: 'line',
@@ -55,7 +61,8 @@ export const registerCustomOverlays = () => {
                     y: y2 - headLength * Math.sin(angle + Math.PI / 6)
                   }
                 ]
-              }
+              },
+              style: styleObj
             }
           );
         }
@@ -72,12 +79,15 @@ export const registerCustomOverlays = () => {
     needDefaultPointFigure: true,
     needDefaultXAxisFigure: true,
     needDefaultYAxisFigure: true,
-    createPointFigures: ({ coordinates }) => {
+    createPointFigures: ({ coordinates, overlay }) => {
       if (coordinates.length > 0) {
         const x1 = coordinates[0].x;
         const y1 = coordinates[0].y;
         const x2 = coordinates[1]?.x ?? x1;
         const y2 = coordinates[1]?.y ?? y1;
+        const lineColor = (overlay as any).styles?.line?.color || '#ef4444';
+        const lineSize = (overlay as any).styles?.line?.size || 1.5;
+        const fillColor = (overlay as any).styles?.polygon?.color || 'rgba(239, 68, 68, 0.15)';
         
         return [
           {
@@ -89,6 +99,12 @@ export const registerCustomOverlays = () => {
                 { x: x2, y: y2 },
                 { x: x1, y: y2 }
               ]
+            },
+            style: {
+              style: 'stroke_fill',
+              color: fillColor,
+              borderColor: lineColor,
+              borderSize: lineSize
             }
           }
         ];
@@ -105,15 +121,20 @@ export const registerCustomOverlays = () => {
     needDefaultYAxisFigure: true,
     createPointFigures: ({ coordinates, bounding, precision, overlay }) => {
       if (coordinates.length === 0 || !overlay.points[0]) return [];
-      const { x, y } = coordinates[0];
+      const { y } = coordinates[0];
+      const maxWidth = Math.max(80, bounding?.width || 300);
+      const maxHeight = Math.max(60, bounding?.height || 200);
+      const clampedY = Math.max(12, Math.min(maxHeight - 12, y));
+      const labelY = clampedY < 24 ? clampedY + 14 : clampedY - 8;
       const price = overlay.points[0].value ?? 0;
+      const decimals = precision?.price ?? 2;
       return [
         {
           type: 'line',
           attrs: {
             coordinates: [
               { x: 0, y },
-              { x: bounding.width, y }
+              { x: maxWidth, y }
             ]
           },
           style: {
@@ -125,8 +146,8 @@ export const registerCustomOverlays = () => {
           type: 'text',
           attrs: {
             x: 10,
-            y: y - 10,
-            text: `BARRIER: ${price.toFixed(precision.price)}`
+            y: labelY,
+            text: `BARRIER: ${price.toFixed(decimals)}`
           },
           style: {
             color: '#f59e0b',
@@ -148,24 +169,32 @@ export const registerCustomOverlays = () => {
     needDefaultYAxisFigure: false,
     createPointFigures: ({ coordinates, bounding, precision, overlay }) => {
       if (coordinates.length === 0 || !overlay.points[0]) return [];
-      const x1 = coordinates[0].x;
+      const maxWidth = Math.max(80, bounding?.width || 300);
+      const maxHeight = Math.max(60, bounding?.height || 200);
+      const x1 = Math.max(4, Math.min(maxWidth - 20, coordinates[0].x));
       const y = coordinates[0].y;
       const price = overlay.points[0].value ?? 0;
       const profit = (overlay.points[0] as any).profit ?? 0;
       const type = (overlay.points[0] as any).type ?? 'TRADE';
       const duration = (overlay.points[0] as any).duration ?? 30;
+      const decimals = precision?.price ?? 2;
 
       let x2 = coordinates[1]?.x;
       if (!x2 || x2 <= x1) {
         // Project upcoming candle end position based on trade duration
-        const estimatedOffset = Math.max(60, Math.min(bounding.width - x1, duration * 3));
-        x2 = x1 + estimatedOffset;
+        const estimatedOffset = Math.max(36, Math.min(maxWidth - x1, duration * 3));
+        x2 = Math.min(maxWidth - 6, x1 + estimatedOffset);
+      } else {
+        x2 = Math.max(x1 + 12, Math.min(maxWidth - 6, x2));
       }
 
       // Transparent line colors (soft green for profit/call, soft red for loss/put)
       const lineColor = profit >= 0 ? 'rgba(34, 197, 94, 0.65)' : 'rgba(239, 68, 68, 0.65)';
       const textColor = profit >= 0 ? '#4ade80' : '#f87171';
       const dotColor = profit >= 0 ? '#22c55e' : '#ef4444';
+
+      const clampedLabelX = Math.max(8, Math.min(maxWidth - 135, x1 + 6));
+      const clampedLabelY = Math.max(16, Math.min(maxHeight - 10, y < 24 ? y + 15 : y - 10));
 
       return [
         // Execution line from present candle to upcoming expiry candle
@@ -215,9 +244,9 @@ export const registerCustomOverlays = () => {
         {
           type: 'text',
           attrs: {
-            x: x1 + 6,
-            y: y - 10,
-            text: `${type.toUpperCase()} @ ${price.toFixed(precision.price)}`
+            x: clampedLabelX,
+            y: clampedLabelY,
+            text: `${type.toUpperCase()} @ ${price.toFixed(decimals)}`
           },
           style: {
             color: textColor,
@@ -237,11 +266,14 @@ export const registerCustomOverlays = () => {
     needDefaultPointFigure: true,
     needDefaultXAxisFigure: true,
     needDefaultYAxisFigure: true,
-    createPointFigures: ({ coordinates }) => {
+    createPointFigures: ({ coordinates, overlay }) => {
       if (coordinates.length > 0) {
         const p1 = coordinates[0];
         const p2 = coordinates[1] ?? p1;
-        const radius = Math.sqrt(Math.pow(p2.x - p1.x, 2) + Math.pow(p2.y - p1.y, 2));
+        const radius = Math.max(0, Math.sqrt(Math.pow(p2.x - p1.x, 2) + Math.pow(p2.y - p1.y, 2)));
+        const lineColor = (overlay as any).styles?.line?.color || '#ef4444';
+        const lineSize = (overlay as any).styles?.line?.size || 1.5;
+        const fillColor = (overlay as any).styles?.polygon?.color || 'rgba(239, 68, 68, 0.12)';
         return [
           {
             type: 'circle',
@@ -251,7 +283,10 @@ export const registerCustomOverlays = () => {
               r: radius
             },
             style: {
-              style: 'stroke'
+              style: 'stroke_fill',
+              color: fillColor,
+              borderColor: lineColor,
+              borderSize: lineSize
             }
           }
         ];
@@ -267,11 +302,14 @@ export const registerCustomOverlays = () => {
     needDefaultPointFigure: true,
     needDefaultXAxisFigure: true,
     needDefaultYAxisFigure: true,
-    createPointFigures: ({ coordinates }) => {
+    createPointFigures: ({ coordinates, overlay }) => {
       if (coordinates.length > 0) {
         const p1 = coordinates[0];
         const p2 = coordinates[1] ?? p1;
         const p3 = coordinates[2] ?? p2;
+        const lineColor = (overlay as any).styles?.line?.color || '#ef4444';
+        const lineSize = (overlay as any).styles?.line?.size || 1.5;
+        const fillColor = (overlay as any).styles?.polygon?.color || 'rgba(239, 68, 68, 0.12)';
         return [
           {
             type: 'polygon',
@@ -279,7 +317,10 @@ export const registerCustomOverlays = () => {
               coordinates: [p1, p2, p3]
             },
             style: {
-              style: 'stroke'
+              style: 'stroke_fill',
+              color: fillColor,
+              borderColor: lineColor,
+              borderSize: lineSize
             }
           }
         ];
@@ -295,23 +336,29 @@ export const registerCustomOverlays = () => {
     needDefaultPointFigure: true,
     needDefaultXAxisFigure: true,
     needDefaultYAxisFigure: true,
-    createPointFigures: ({ coordinates, overlay }) => {
+    createPointFigures: ({ coordinates, bounding, overlay }) => {
       if (coordinates.length > 0) {
         const { x, y } = coordinates[0];
-        const text = (overlay as any).styles?.text?.content || (overlay as any).label || 'Text Note';
+        const maxWidth = Math.max(80, bounding?.width || 300);
+        const maxHeight = Math.max(60, bounding?.height || 200);
+        const clampedX = Math.max(8, Math.min(maxWidth - 96, x));
+        const clampedY = Math.max(18, Math.min(maxHeight - 8, y));
+        const text = (overlay as any).styles?.text?.content || (overlay as any).extendData || (overlay as any).label || 'Text Note';
+        const textColor = (overlay as any).styles?.text?.color || (overlay as any).styles?.line?.color || '#ffffff';
+        const textSize = (overlay as any).styles?.text?.size || 12;
         return [
           {
             type: 'text',
             attrs: {
-              x,
-              y,
+              x: clampedX,
+              y: clampedY,
               text: text,
               align: 'left',
               baseline: 'bottom'
             },
             style: {
-              color: '#ffffff',
-              size: 12,
+              color: textColor,
+              size: textSize,
               family: 'sans-serif',
               weight: 'bold'
             }
@@ -333,7 +380,7 @@ export const registerCustomOverlays = () => {
       if (coordinates.length > 1) {
         const p1 = coordinates[0];
         const p2 = coordinates[1];
-        const radius = Math.sqrt(Math.pow(p2.x - p1.x, 2) + Math.pow(p2.y - p1.y, 2));
+        const radius = Math.max(0, Math.sqrt(Math.pow(p2.x - p1.x, 2) + Math.pow(p2.y - p1.y, 2)));
         const ratios = [0.236, 0.382, 0.5, 0.618, 0.786, 1.0];
         const colors = ['#3b82f6', '#22c55e', '#eab308', '#a855f7', '#ef4444', '#38bdf8'];
         
@@ -359,7 +406,7 @@ export const registerCustomOverlays = () => {
             attrs: {
               x: p1.x,
               y: p1.y,
-              r: radius * ratio
+              r: Math.max(0, radius * ratio)
             },
             style: {
               style: 'stroke',
@@ -386,6 +433,8 @@ export const registerCustomOverlays = () => {
         const p1 = coordinates[0];
         const p2 = coordinates[1];
         const yDiff = p2.y - p1.y;
+        const maxWidth = Math.max(80, bounding?.width || 300);
+        const maxHeight = Math.max(60, bounding?.height || 200);
         
         const levels = [
           { ratio: 0, label: '0.000', color: '#ef4444' },
@@ -414,13 +463,14 @@ export const registerCustomOverlays = () => {
 
         levels.forEach(level => {
           const y = p1.y + yDiff * level.ratio;
+          const labelY = Math.max(12, Math.min(maxHeight - 6, y < 18 ? y + 12 : y - 4));
           figures.push(
             {
               type: 'line',
               attrs: {
                 coordinates: [
                   { x: 0, y },
-                  { x: bounding.width, y }
+                  { x: maxWidth, y }
                 ]
               },
               style: {
@@ -431,8 +481,8 @@ export const registerCustomOverlays = () => {
             {
               type: 'text',
               attrs: {
-                x: 10,
-                y: y - 4,
+                x: Math.max(8, Math.min(maxWidth - 110, 10)),
+                y: labelY,
                 text: `${level.label} (${(level.ratio * 100).toFixed(1)}%)`
               },
               style: {
@@ -458,7 +508,7 @@ export const registerCustomOverlays = () => {
     needDefaultPointFigure: false,
     needDefaultXAxisFigure: false,
     needDefaultYAxisFigure: false,
-    createPointFigures: ({ coordinates }) => {
+    createPointFigures: ({ coordinates, overlay }) => {
       if (coordinates.length > 1) {
         return [
           {
@@ -467,8 +517,8 @@ export const registerCustomOverlays = () => {
               coordinates: coordinates
             },
             style: {
-              color: '#ef4444',
-              size: 2
+              color: (overlay as any).styles?.line?.color || '#ef4444',
+              size: (overlay as any).styles?.line?.size || 2
             }
           }
         ];
@@ -484,7 +534,7 @@ export const registerCustomOverlays = () => {
     needDefaultPointFigure: false,
     needDefaultXAxisFigure: false,
     needDefaultYAxisFigure: false,
-    createPointFigures: ({ coordinates }) => {
+    createPointFigures: ({ coordinates, overlay }) => {
       if (coordinates.length > 1) {
         return [
           {
@@ -493,8 +543,8 @@ export const registerCustomOverlays = () => {
               coordinates: coordinates
             },
             style: {
-              color: 'rgba(239, 68, 68, 0.35)',
-              size: 10
+              color: (overlay as any).styles?.line?.color || 'rgba(239, 68, 68, 0.35)',
+              size: (overlay as any).styles?.line?.size || 10
             }
           }
         ];

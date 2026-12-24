@@ -105,6 +105,9 @@ const TradingChart: React.FC<TradingChartProps> = ({
   // Template Manager integration
   const [chartTemplates, setChartTemplates] = useState<ChartTemplate[]>([]);
   const [newTemplateName, setNewTemplateName] = useState('');
+  const [templateNotice, setTemplateNotice] = useState<string | null>(null);
+  const [pendingTextOverlay, setPendingTextOverlay] = useState<any | null>(null);
+  const [textNoteInput, setTextNoteInput] = useState('Text Note');
 
   // Hooks & Services
   const {
@@ -154,11 +157,14 @@ const TradingChart: React.FC<TradingChartProps> = ({
     if (!newTemplateName.trim()) return;
     const activeTypes = activeIndicators.map(i => i.type);
     if (activeTypes.length === 0) {
-      alert("No active indicators on chart to save!");
+      setTemplateNotice('Add at least one indicator on the chart first.');
+      setTimeout(() => setTemplateNotice(null), 3500);
       return;
     }
     TemplateManager.getInstance().saveTemplate(newTemplateName.trim(), activeTypes, 'candle_solid', {});
     setNewTemplateName('');
+    setTemplateNotice('Template saved.');
+    setTimeout(() => setTemplateNotice(null), 2500);
   };
 
   const handleDeleteTemplate = (id: string, e: React.MouseEvent) => {
@@ -293,10 +299,25 @@ const TradingChart: React.FC<TradingChartProps> = ({
       OverlayService.getInstance().setChart(chart);
       ChartUIService.getInstance().setChart(chart);
 
+      let rafId: number | null = null;
       const handleResize = () => {
-        chart.resize();
+        if (rafId !== null) cancelAnimationFrame(rafId);
+        rafId = requestAnimationFrame(() => {
+          chart.resize();
+          rafId = null;
+        });
       };
+
       window.addEventListener('resize', handleResize);
+      window.addEventListener('orientationchange', handleResize);
+
+      let resizeObserver: ResizeObserver | null = null;
+      if (typeof ResizeObserver !== 'undefined' && chartContainerRef.current) {
+        resizeObserver = new ResizeObserver(() => {
+          handleResize();
+        });
+        resizeObserver.observe(chartContainerRef.current);
+      }
 
       // Subscribe to Crosshair updates
       // @ts-ignore
@@ -327,7 +348,12 @@ const TradingChart: React.FC<TradingChartProps> = ({
       });
 
       return () => {
+        if (rafId !== null) cancelAnimationFrame(rafId);
         window.removeEventListener('resize', handleResize);
+        window.removeEventListener('orientationchange', handleResize);
+        if (resizeObserver) {
+          resizeObserver.disconnect();
+        }
         if (chartContainerRef.current) {
           dispose(chartContainerRef.current);
         }
@@ -385,15 +411,15 @@ const TradingChart: React.FC<TradingChartProps> = ({
       'trendline': 'segment',
       'horizontal': 'horizontalStraightLine',
       'vertical': 'verticalStraightLine',
-      'ray': 'ray',
+      'ray': 'rayLine',
       'arrow': 'arrow',
       'rectangle': 'rectangle',
       'circle': 'circle',
       'triangle': 'triangle',
       'fib': 'fibonacci',
       'text': 'text',
-      'priceChannel': 'priceChannel',
-      'parallelLine': 'parallelLine',
+      'priceChannel': 'priceChannelLine',
+      'parallelLine': 'parallelStraightLine',
       'arc': 'arc'
     };
 
@@ -407,30 +433,21 @@ const TradingChart: React.FC<TradingChartProps> = ({
               chartRef.current.removeOverlay(event.overlay.id);
             }
 
-            let textContent = 'Text Note';
             if (event.overlay?.name === 'text') {
-              const userText = prompt('Enter note text:', 'Text Note');
-              if (userText === null) {
-                // User cancelled, do not save
-                setDrawingMode(null);
-                return true;
-              }
-              textContent = userText || 'Text Note';
+              setPendingTextOverlay(event.overlay);
+              setTextNoteInput('Text Note');
+              setDrawingMode(null);
+              return true;
             }
 
             // Register inside DrawingManager
             DrawingManager.getInstance().addDrawing({
               type: event.overlay.name,
-              label: event.overlay.name === 'text' ? textContent.toUpperCase() : event.overlay.name.toUpperCase(),
+              label: event.overlay.name.toUpperCase(),
               locked: false,
               visible: true,
               points: event.overlay.points,
-              styles: event.overlay.name === 'text' ? {
-                ...event.overlay.styles,
-                text: {
-                  content: textContent
-                }
-              } : event.overlay.styles
+              styles: event.overlay.styles
             });
             setDrawingMode(null);
             return true;
@@ -783,10 +800,20 @@ const TradingChart: React.FC<TradingChartProps> = ({
   }, [crosshairData, hoveredDataIndex, latestCandle]);
 
   const renderIndicatorValues = (ind: any, dataIndex: number | null) => {
-    if (!chartRef.current) return null;
+    if (!chartRef.current || dataIndex === null || dataIndex < 0) return null;
     try {
-      const result = (chartRef.current as any).getIndicatorResult(ind.paneId, ind.type);
-      if (!result || dataIndex === null || dataIndex < 0 || dataIndex >= result.length) return null;
+      const found: any = chartRef.current.getIndicatorByPaneId(ind.paneId, ind.type);
+      let indicatorObj: any = found;
+      if (found instanceof Map) {
+        const firstMap = found as Map<string, any>;
+        indicatorObj = firstMap.get(ind.type) || Array.from(firstMap.values())[0];
+        if (indicatorObj instanceof Map) {
+          const innerMap = indicatorObj as Map<string, any>;
+          indicatorObj = innerMap.get(ind.type) || Array.from(innerMap.values())[0];
+        }
+      }
+      const result = indicatorObj?.result;
+      if (!Array.isArray(result) || dataIndex >= result.length) return null;
       const val = result[dataIndex];
       if (val === undefined || val === null) return null;
       
@@ -861,7 +888,7 @@ const TradingChart: React.FC<TradingChartProps> = ({
   }, [activeIndicators, isIndicatorLegendExpanded]);
 
   return (
-    <div className="terminal-container klinecharts-container w-full h-full flex flex-col relative bg-[#0b0e14] border border-white/5 overflow-hidden rounded-3xl shadow-2xl">
+    <div className="terminal-container klinecharts-container w-full h-full flex flex-col relative bg-[#0b0e14] border border-white/5 overflow-hidden rounded-xl md:rounded-3xl shadow-2xl">
       {/* 1. TOP TOOLBAR */}
       <ChartToolbar
         timeframe={timeframe}
@@ -948,6 +975,72 @@ const TradingChart: React.FC<TradingChartProps> = ({
               drawingMode={drawingMode}
               setDrawingMode={setDrawingMode}
             />
+
+            {/* Inline Text Note Annotation Modal */}
+            {pendingTextOverlay && (
+              <div className="fixed inset-0 flex items-center justify-center bg-black/80 backdrop-blur-md z-[220] pointer-events-auto p-4 select-none">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const trimmed = textNoteInput.trim() || 'Text Note';
+                    DrawingManager.getInstance().addDrawing({
+                      type: 'text',
+                      label: trimmed.toUpperCase(),
+                      locked: false,
+                      visible: true,
+                      points: pendingTextOverlay.points,
+                      styles: {
+                        ...pendingTextOverlay.styles,
+                        text: {
+                          ...pendingTextOverlay.styles?.text,
+                          content: trimmed,
+                          color: '#ffffff',
+                        },
+                      },
+                    });
+                    setPendingTextOverlay(null);
+                  }}
+                  className="bg-[#111622] border border-white/10 rounded-3xl p-5 w-80 shadow-2xl flex flex-col gap-4"
+                >
+                  <div className="flex items-center justify-between border-b border-white/5 pb-2">
+                    <span className="text-[10px] font-black uppercase tracking-widest text-red-500">
+                      Add Chart Text Note
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPendingTextOverlay(null)}
+                      className="p-1 hover:bg-white/5 rounded-md text-gray-400 hover:text-white transition-colors"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    autoFocus
+                    maxLength={80}
+                    value={textNoteInput}
+                    onChange={(e) => setTextNoteInput(e.target.value)}
+                    placeholder="Enter annotation text..."
+                    className="w-full bg-[#0b0e14] border border-white/15 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none focus:border-red-500/50"
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPendingTextOverlay(null)}
+                      className="flex-1 py-2 bg-white/5 hover:bg-white/10 border border-white/5 rounded-2xl text-[9px] font-black uppercase text-gray-300 tracking-wider transition-all"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="flex-1 py-2 bg-red-600 hover:bg-red-700 text-white rounded-2xl text-[9px] font-black uppercase tracking-wider transition-all shadow-lg shadow-red-600/15"
+                    >
+                      Save Note
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
 
             {/* Inline Indicator Parameters Editor Modal */}
             {editingIndicatorId && (
@@ -1040,7 +1133,12 @@ const TradingChart: React.FC<TradingChartProps> = ({
 
         {/* 3. RIGHT COLLAPSIBLE SIDEBAR PANEL (Indicators, Settings, Properties, Alerts, Templates) */}
         {isSidebarOpen && (
-          <div className="w-72 bg-[#0b0e14] border-l border-white/5 flex flex-col justify-between select-none z-40 animate-in slide-in-from-right duration-200">
+          <>
+            <div
+              className="lg:hidden absolute inset-0 bg-black/50 backdrop-blur-[1px] z-30"
+              onClick={() => setSidebarOpen(false)}
+            />
+            <div className="absolute inset-y-0 right-0 lg:static w-72 max-w-[85vw] bg-[#0b0e14] border-l border-white/10 lg:border-white/5 flex flex-col justify-between select-none z-40 shadow-2xl lg:shadow-none animate-in slide-in-from-right duration-200">
             {/* Sidebar Tabs Headers */}
             <div className="h-10 bg-[#111620] border-b border-white/5 flex items-center justify-between px-3">
               <span className="text-[10px] font-black text-white uppercase tracking-wider flex items-center gap-1.5">
@@ -1109,6 +1207,9 @@ const TradingChart: React.FC<TradingChartProps> = ({
                     <span className="text-[7px] text-gray-500 font-bold uppercase block">
                       Active: {activeIndicators.length > 0 ? activeIndicators.map(i => i.type).join(', ') : 'None'}
                     </span>
+                    {templateNotice && (
+                      <span className="text-[9px] text-amber-400 font-bold block">{templateNotice}</span>
+                    )}
                   </form>
 
                   <div className="h-px bg-white/5 flex-shrink-0" />
@@ -1165,6 +1266,7 @@ const TradingChart: React.FC<TradingChartProps> = ({
               )}
             </div>
           </div>
+          </>
         )}
       </div>
 

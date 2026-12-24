@@ -176,14 +176,23 @@ export const ChartToolbar: React.FC<ChartToolbarProps> = ({
         {/* Indicators Tab Trigger */}
         <button
           onClick={() => handleTabClick('indicators')}
-          className={`px-3 py-1.5 text-[10px] font-black uppercase tracking-wider rounded-lg flex items-center gap-1.5 transition-all border flex-shrink-0 ${
+          className={`px-2.5 sm:px-3 py-1.5 text-[10px] font-black uppercase tracking-wider rounded-lg flex items-center gap-1.5 transition-all border flex-shrink-0 ${
             isSidebarOpen && activeSidebarTab === 'indicators'
               ? 'bg-red-600 border-red-500 text-white shadow-lg shadow-red-900/20'
               : 'bg-[#1e2530] border-white/5 text-gray-400 hover:text-white hover:bg-[#283141]'
           }`}
         >
           <LineChart className="w-3.5 h-3.5 text-red-500" />
-          <span>Indicators</span>
+          <span className="hidden sm:inline">Indicators</span>
+        </button>
+
+        {/* Mobile Drawings Trigger */}
+        <button
+          onClick={() => handleTabClick('drawings')}
+          className="md:hidden px-2.5 py-1.5 text-[10px] font-black uppercase tracking-wider rounded-lg flex items-center gap-1.5 transition-all border flex-shrink-0 bg-[#1e2530] border-white/5 text-gray-400 hover:text-white hover:bg-[#283141]"
+          title="Drawing Tools"
+        >
+          <Pencil className="w-3.5 h-3.5 text-amber-400" />
         </button>
 
         {/* Drawing templates trigger */}

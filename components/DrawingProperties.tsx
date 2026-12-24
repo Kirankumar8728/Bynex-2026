@@ -73,21 +73,32 @@ export const DrawingProperties: React.FC = () => {
     return nameMatch && (selectedCategory === 'favorites' ? favoriteMatch : categoryMatch);
   });
 
-  const currentColor = selectedDrawing?.styles?.line?.color || '#ef4444';
+  const rawLineColor = selectedDrawing?.styles?.line?.color || selectedDrawing?.styles?.text?.color || '#ef4444';
+  const currentColor = rawLineColor.startsWith('#') && rawLineColor.length === 9
+    ? rawLineColor.slice(0, 7)
+    : rawLineColor.startsWith('rgba(239, 68, 68')
+      ? '#ef4444'
+      : rawLineColor;
   const currentWidth = selectedDrawing?.styles?.line?.size || 2;
 
   const handleColorChange = (color: string) => {
     if (!selectedDrawing) return;
+    const isHighlighter = selectedDrawing.type === 'highlighter';
     updateDrawing(selectedDrawing.id, {
       styles: {
         ...selectedDrawing.styles,
         line: {
           ...selectedDrawing.styles?.line,
-          color,
+          color: isHighlighter ? `${color}59` : color,
         },
         polygon: {
           ...selectedDrawing.styles?.polygon,
-          color: color + '33', // 20% opacity fill for shapes
+          color: `${color}33`, // 20% opacity fill for shapes
+          borderColor: color,
+        },
+        text: {
+          ...selectedDrawing.styles?.text,
+          color,
         },
       },
     });
@@ -100,7 +111,11 @@ export const DrawingProperties: React.FC = () => {
         ...selectedDrawing.styles,
         line: {
           ...selectedDrawing.styles?.line,
-          size: width,
+          size: selectedDrawing.type === 'highlighter' ? width * 4 : width,
+        },
+        polygon: {
+          ...selectedDrawing.styles?.polygon,
+          borderSize: width,
         },
       },
     });

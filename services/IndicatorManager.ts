@@ -1,5 +1,43 @@
 // IndicatorManager.ts
-import { Chart } from 'klinecharts';
+import { Chart, registerIndicator } from 'klinecharts';
+
+let customIndicatorsRegistered = false;
+
+const ensureCustomIndicatorsRegistered = () => {
+  if (customIndicatorsRegistered) return;
+  try {
+    registerIndicator({
+      name: 'ATR',
+      shortName: 'ATR',
+      calcParams: [14],
+      figures: [
+        { key: 'atr', title: 'ATR: ', type: 'line' },
+      ],
+      calc: (kLineDataList, indicator) => {
+        const period = Math.max(1, Number(indicator.calcParams?.[0]) || 14);
+        const trList: number[] = [];
+        return kLineDataList.map((kLineData, i) => {
+          const prevClose = i > 0 ? kLineDataList[i - 1].close : kLineData.close;
+          const tr = Math.max(
+            kLineData.high - kLineData.low,
+            Math.abs(kLineData.high - prevClose),
+            Math.abs(kLineData.low - prevClose)
+          );
+          trList.push(tr);
+          if (i < period - 1) {
+            return {};
+          }
+          const slice = trList.slice(i - period + 1, i + 1);
+          const avg = slice.reduce((acc, v) => acc + v, 0) / period;
+          return { atr: avg };
+        });
+      },
+    });
+    customIndicatorsRegistered = true;
+  } catch (e) {
+    console.error('Failed to register custom ATR indicator:', e);
+  }
+};
 
 export interface IndicatorMeta {
   type: string;
@@ -62,6 +100,7 @@ export class IndicatorManager {
   private metaListeners: Set<() => void> = new Set();
 
   private constructor() {
+    ensureCustomIndicatorsRegistered();
     try {
       const savedFavs = localStorage.getItem('bynex_indicator_favs');
       if (savedFavs) this.favorites = JSON.parse(savedFavs);
@@ -85,6 +124,7 @@ export class IndicatorManager {
   }
 
   public setChart(chart: Chart) {
+    ensureCustomIndicatorsRegistered();
     this.chart = chart;
     this.syncToChart();
   }
