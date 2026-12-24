@@ -403,9 +403,41 @@ const TradingChart: React.FC<TradingChartProps> = ({
     }
   }, [candles]);
 
-  // Handle Dynamic Overlays for Drawing Tools
+  const activePendingOverlayIdRef = useRef<string | null>(null);
+  const previewOverlayIdRef = useRef<string | null>(null);
+  const lastTouchEndTimeRef = useRef<number>(0);
+
+  // Handle Escape key to cancel/release active drawing tool
   useEffect(() => {
-    if (!chartRef.current) return;
+    if (!drawingMode || drawingMode === 'cursor') return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setDrawingMode(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [drawingMode, setDrawingMode]);
+
+  // Handle Dynamic Overlays + Press-Drag-Release & Click-Move-Click Drawing Tools
+  useEffect(() => {
+    const chart = chartRef.current;
+    const container = chartContainerRef.current;
+    if (!chart || !container) return;
+
+    const isActiveTool = Boolean(drawingMode && drawingMode !== 'cursor');
+    const isFreehandOrEraser = drawingMode === 'brush' || drawingMode === 'highlighter' || drawingMode === 'eraser';
+
+    // Lock chart scroll & set touch-action/cursor while a drawing tool is active, restore on release
+    if (isActiveTool) {
+      chart.setScrollEnabled(false);
+      container.style.cursor = drawingMode === 'eraser' ? 'cell' : 'crosshair';
+      container.style.touchAction = 'none';
+    } else {
+      chart.setScrollEnabled(true);
+      container.style.cursor = '';
+      container.style.touchAction = '';
+    }
 
     const overlayMap: Record<string, string> = {
       'trendline': 'segment',
@@ -423,123 +455,460 @@ const TradingChart: React.FC<TradingChartProps> = ({
       'arc': 'arc'
     };
 
-    if (drawingMode && drawingMode !== 'cursor' && drawingMode !== 'eraser' && drawingMode !== 'brush' && drawingMode !== 'highlighter') {
-      const klineOverlay = overlayMap[drawingMode];
-      if (klineOverlay) {
-        chartRef.current.createOverlay({
-          name: klineOverlay,
-          onDrawEnd: (event: any) => {
-            if (chartRef.current && event.overlay?.id) {
-              chartRef.current.removeOverlay(event.overlay.id);
-            }
-
-            if (event.overlay?.name === 'text') {
-              setPendingTextOverlay(event.overlay);
-              setTextNoteInput('Text Note');
-              setDrawingMode(null);
-              return true;
-            }
-
-            // Register inside DrawingManager
-            DrawingManager.getInstance().addDrawing({
-              type: event.overlay.name,
-              label: event.overlay.name.toUpperCase(),
-              locked: false,
-              visible: true,
-              points: event.overlay.points,
-              styles: event.overlay.styles
-            });
-            setDrawingMode(null);
-            return true;
-          }
-        });
-      }
+    if (!isActiveTool || isFreehandOrEraser) {
+      return () => {
+        if (chartRef.current) {
+          chartRef.current.setScrollEnabled(true);
+        }
+        container.style.cursor = '';
+        container.style.touchAction = '';
+      };
     }
-  }, [drawingMode]);
 
-  // Handle freehand Brush, Highlighter, and Eraser tools
-  useEffect(() => {
-    const container = chartContainerRef.current;
-    if (!container) return;
+    const klineOverlay = overlayMap[drawingMode!];
+    if (!klineOverlay) {
+      return () => {
+        if (chartRef.current) chartRef.current.setScrollEnabled(true);
+        container.style.cursor = '';
+        container.style.touchAction = '';
+      };
+    }
 
-    const handleEraserClick = (clickX: number, clickY: number) => {
-      if (!chartRef.current) return;
-      const drawingsList = DrawingManager.getInstance().getDrawings();
-      
-      let closestDrawingId: string | null = null;
-      let minDistance = Infinity;
-      
-      drawingsList.forEach(draw => {
-        if (!draw.points || draw.points.length === 0) return;
-        
-        draw.points.forEach((p: any) => {
-          const pixel = chartRef.current?.convertToPixel({
-            timestamp: p.timestamp,
-            value: p.value
-          }, {}) as any;
-          if (pixel && pixel.x !== undefined && pixel.y !== undefined) {
-            const dx = pixel.x - clickX;
-            const dy = pixel.y - clickY;
-            const dist = Math.sqrt(dx * dx + dy * dy);
-            if (dist < minDistance) {
-              minDistance = dist;
-              closestDrawingId = draw.id;
-            }
-          }
-        });
+    const oneStepTools = new Set(['horizontal', 'vertical', 'text']);
+    const threeStepTools = new Set(['triangle', 'priceChannel']);
+    let completedByCurrentSession = false;
+
+    const convertPixelToPoint = (clientX: number, clientY: number) => {
+      const rect = container.getBoundingClientRect();
+      const x = Math.max(0, Math.min(rect.width, clientX - rect.left));
+      const y = Math.max(0, Math.min(rect.height, clientY - rect.top));
+      const coord = (chart as any).convertFromPixel({ x, y }, { paneId: 'candle_pane' }) as any;
+      if (coord && coord.value !== undefined) {
+        return {
+          timestamp: coord.timestamp,
+          dataIndex: coord.dataIndex,
+          value: coord.value,
+        };
+      }
+      return null;
+    };
+
+    const buildDragPoints = (p1: any, p2: any) => {
+      if (oneStepTools.has(drawingMode!)) {
+        return [p2 || p1];
+      }
+      if (threeStepTools.has(drawingMode!)) {
+        if (drawingMode === 'triangle') {
+          const valDelta = (p2.value ?? 0) - (p1.value ?? 0);
+          const p3 = {
+            timestamp: p1.timestamp,
+            dataIndex: p1.dataIndex,
+            value: (p1.value ?? 0) + valDelta,
+          };
+          return [p1, p2, p3];
+        }
+        // priceChannel: two parallel trendline points + 3rd offset channel point
+        const offsetVal = Math.abs((p2.value ?? 0) - (p1.value ?? 0)) * 0.35 || Math.max(0.01, Math.abs(p1.value ?? 1) * 0.002);
+        const p3 = {
+          timestamp: p1.timestamp,
+          dataIndex: p1.dataIndex,
+          value: (p1.value ?? 0) + offsetVal,
+        };
+        return [p1, p2, p3];
+      }
+      return [p1, p2];
+    };
+
+    const commitOverlayDrawing = (points: any[], styles?: any) => {
+      if (completedByCurrentSession) return;
+      completedByCurrentSession = true;
+
+      if (klineOverlay === 'text') {
+        setPendingTextOverlay({ name: 'text', points, styles });
+        setTextNoteInput('Text Note');
+        setDrawingMode(null);
+        return;
+      }
+
+      DrawingManager.getInstance().addDrawing({
+        type: klineOverlay,
+        label: klineOverlay.toUpperCase(),
+        locked: false,
+        visible: true,
+        points,
+        styles,
       });
-      
-      if (closestDrawingId && minDistance < 20) {
-        DrawingManager.getInstance().removeDrawing(closestDrawingId);
+      setDrawingMode(null);
+    };
+
+    // Start standard KLineChart interactive overlay for Click-Move-Click & 1-tap tools
+    const pendingId = chart.createOverlay({
+      name: klineOverlay,
+      onDrawEnd: (event: any) => {
+        if (activePendingOverlayIdRef.current === event.overlay?.id) {
+          activePendingOverlayIdRef.current = null;
+        }
+        if (chartRef.current && event.overlay?.id) {
+          chartRef.current.removeOverlay(event.overlay.id);
+        }
+        commitOverlayDrawing(event.overlay?.points || [], event.overlay?.styles);
+        return true;
+      }
+    });
+    activePendingOverlayIdRef.current = (pendingId as string) || null;
+
+    // Also support Press -> Drag -> Release seamlessly on desktop mouse and mobile touch
+    let dragState: {
+      active: boolean;
+      startX: number;
+      startY: number;
+      moved: boolean;
+      startPoint: any;
+      lastPoint: any;
+    } | null = null;
+
+    const cleanupDragPreview = () => {
+      if (previewOverlayIdRef.current && chartRef.current) {
+        chartRef.current.removeOverlay(previewOverlayIdRef.current);
+        previewOverlayIdRef.current = null;
       }
     };
 
+    const startPointerDrag = (clientX: number, clientY: number) => {
+      if (completedByCurrentSession) return;
+      const pt = convertPixelToPoint(clientX, clientY);
+      if (!pt) return;
+      dragState = {
+        active: true,
+        startX: clientX,
+        startY: clientY,
+        moved: false,
+        startPoint: pt,
+        lastPoint: pt,
+      };
+    };
+
+    const movePointerDrag = (clientX: number, clientY: number) => {
+      if (!dragState || !dragState.active || completedByCurrentSession) return;
+      const dist = Math.hypot(clientX - dragState.startX, clientY - dragState.startY);
+      const pt = convertPixelToPoint(clientX, clientY);
+      if (!pt) return;
+      dragState.lastPoint = pt;
+
+      if (!dragState.moved && dist >= 8) {
+        dragState.moved = true;
+        if (!oneStepTools.has(drawingMode!)) {
+          // Take point 1 from the pending KLineChart overlay if available so anchors align cleanly
+          const pendingOverlay = activePendingOverlayIdRef.current
+            ? chart.getOverlayById(activePendingOverlayIdRef.current)
+            : null;
+          if (pendingOverlay?.points?.[0]?.value !== undefined) {
+            dragState.startPoint = pendingOverlay.points[0];
+          }
+          if (activePendingOverlayIdRef.current) {
+            chart.removeOverlay(activePendingOverlayIdRef.current);
+            activePendingOverlayIdRef.current = null;
+          }
+          const previewPoints = buildDragPoints(dragState.startPoint, pt);
+          const pid = chart.createOverlay({
+            name: klineOverlay,
+            points: previewPoints,
+            lock: true,
+          });
+          previewOverlayIdRef.current = (pid as string) || null;
+        }
+      } else if (dragState.moved && !oneStepTools.has(drawingMode!) && previewOverlayIdRef.current) {
+        chart.overrideOverlay({
+          id: previewOverlayIdRef.current,
+          points: buildDragPoints(dragState.startPoint, pt),
+        });
+      }
+    };
+
+    const endPointerDrag = (clientX?: number, clientY?: number) => {
+      if (!dragState || !dragState.active) return;
+      const currentDrag = dragState;
+      dragState = null;
+
+      if (clientX !== undefined && clientY !== undefined) {
+        const endPt = convertPixelToPoint(clientX, clientY);
+        if (endPt) currentDrag.lastPoint = endPt;
+      }
+
+      if (completedByCurrentSession) {
+        cleanupDragPreview();
+        return;
+      }
+
+      if (currentDrag.moved) {
+        if (oneStepTools.has(drawingMode!)) {
+          if (activePendingOverlayIdRef.current) {
+            chart.removeOverlay(activePendingOverlayIdRef.current);
+            activePendingOverlayIdRef.current = null;
+          }
+          commitOverlayDrawing([currentDrag.lastPoint]);
+        } else {
+          cleanupDragPreview();
+          const finalPoints = buildDragPoints(currentDrag.startPoint, currentDrag.lastPoint);
+          commitOverlayDrawing(finalPoints);
+        }
+      } else if (oneStepTools.has(drawingMode!) && activePendingOverlayIdRef.current) {
+        // Fallback for 1-step tools if touch/click didn't fire KLineCharts onDrawEnd synchronously
+        const pendingOverlay = chart.getOverlayById(activePendingOverlayIdRef.current);
+        const pts = pendingOverlay?.points?.length ? pendingOverlay.points : [currentDrag.lastPoint];
+        chart.removeOverlay(activePendingOverlayIdRef.current);
+        activePendingOverlayIdRef.current = null;
+        commitOverlayDrawing(pts, pendingOverlay?.styles);
+      }
+    };
+
+    const cancelPointerDrag = () => {
+      dragState = null;
+      cleanupDragPreview();
+    };
+
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button !== 0) return;
+      if (Date.now() - lastTouchEndTimeRef.current < 450) return;
+      startPointerDrag(e.clientX, e.clientY);
+    };
+
+    const onWindowMouseMove = (e: MouseEvent) => {
+      if (dragState?.active) {
+        movePointerDrag(e.clientX, e.clientY);
+      }
+    };
+
+    const onWindowMouseUp = (e: MouseEvent) => {
+      if (Date.now() - lastTouchEndTimeRef.current < 450) return;
+      if (dragState?.active) {
+        endPointerDrag(e.clientX, e.clientY);
+      }
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) {
+        cancelPointerDrag();
+        return;
+      }
+      const touch = e.touches[0];
+      if (touch) {
+        startPointerDrag(touch.clientX, touch.clientY);
+      }
+    };
+
+    const onWindowTouchMove = (e: TouchEvent) => {
+      if (!dragState?.active) return;
+      if (e.touches.length !== 1) {
+        cancelPointerDrag();
+        return;
+      }
+      e.preventDefault();
+      const touch = e.touches[0];
+      if (touch) {
+        movePointerDrag(touch.clientX, touch.clientY);
+      }
+    };
+
+    const onWindowTouchEnd = (e: TouchEvent) => {
+      lastTouchEndTimeRef.current = Date.now();
+      if (dragState?.active) {
+        const touch = e.changedTouches[0];
+        endPointerDrag(touch?.clientX, touch?.clientY);
+      }
+    };
+
+    container.addEventListener('mousedown', onMouseDown, false);
+    window.addEventListener('mousemove', onWindowMouseMove, false);
+    window.addEventListener('mouseup', onWindowMouseUp, false);
+    container.addEventListener('touchstart', onTouchStart, { passive: true });
+    window.addEventListener('touchmove', onWindowTouchMove, { passive: false });
+    window.addEventListener('touchend', onWindowTouchEnd, false);
+    window.addEventListener('touchcancel', cancelPointerDrag, false);
+    window.addEventListener('blur', cancelPointerDrag);
+
+    return () => {
+      container.removeEventListener('mousedown', onMouseDown, false);
+      window.removeEventListener('mousemove', onWindowMouseMove, false);
+      window.removeEventListener('mouseup', onWindowMouseUp, false);
+      container.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('touchmove', onWindowTouchMove);
+      window.removeEventListener('touchend', onWindowTouchEnd, false);
+      window.removeEventListener('touchcancel', cancelPointerDrag, false);
+      window.removeEventListener('blur', cancelPointerDrag);
+
+      cleanupDragPreview();
+      if (activePendingOverlayIdRef.current && chartRef.current) {
+        chartRef.current.removeOverlay(activePendingOverlayIdRef.current);
+        activePendingOverlayIdRef.current = null;
+      }
+      if (chartRef.current) {
+        chartRef.current.setScrollEnabled(true);
+      }
+      container.style.cursor = '';
+      container.style.touchAction = '';
+    };
+  }, [drawingMode, setDrawingMode]);
+
+  // Handle freehand Brush, Highlighter, and Eraser tools with global pointer release
+  useEffect(() => {
+    const container = chartContainerRef.current;
+    if (!container) return;
+    if (drawingMode !== 'brush' && drawingMode !== 'highlighter' && drawingMode !== 'eraser') {
+      return;
+    }
+
+    const pointToSegmentDist = (px: number, py: number, x1: number, y1: number, x2: number, y2: number) => {
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq === 0) return Math.hypot(px - x1, py - y1);
+      const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+      return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+    };
+
+    const handleEraserAt = (clickX: number, clickY: number): boolean => {
+      if (!chartRef.current) return false;
+      const drawingsList = DrawingManager.getInstance().getDrawings();
+
+      let closestDrawingId: string | null = null;
+      let minDistance = Infinity;
+
+      drawingsList.forEach(draw => {
+        if (!draw.points || draw.points.length === 0) return;
+
+        const pixels = draw.points
+          .map((p: any) =>
+            chartRef.current?.convertToPixel(
+              { timestamp: p.timestamp, dataIndex: p.dataIndex, value: p.value },
+              { paneId: 'candle_pane' }
+            ) as any
+          )
+          .filter((px: any) => px && (px.x !== undefined || px.y !== undefined));
+
+        if (pixels.length === 0) return;
+
+        if (draw.type === 'horizontalStraightLine' && pixels[0].y !== undefined) {
+          const dist = Math.abs(clickY - pixels[0].y);
+          if (dist < minDistance) {
+            minDistance = dist;
+            closestDrawingId = draw.id;
+          }
+          return;
+        }
+
+        if (draw.type === 'verticalStraightLine' && pixels[0].x !== undefined) {
+          const dist = Math.abs(clickX - pixels[0].x);
+          if (dist < minDistance) {
+            minDistance = dist;
+            closestDrawingId = draw.id;
+          }
+          return;
+        }
+
+        pixels.forEach((px: any, idx: number) => {
+          if (px.x !== undefined && px.y !== undefined) {
+            const d = Math.hypot(px.x - clickX, px.y - clickY);
+            if (d < minDistance) {
+              minDistance = d;
+              closestDrawingId = draw.id;
+            }
+            if (idx > 0) {
+              const prev = pixels[idx - 1];
+              if (prev.x !== undefined && prev.y !== undefined) {
+                const segDist = pointToSegmentDist(clickX, clickY, prev.x, prev.y, px.x, px.y);
+                if (segDist < minDistance) {
+                  minDistance = segDist;
+                  closestDrawingId = draw.id;
+                }
+              }
+            }
+          }
+        });
+
+        // Also match 4 edges of rectangle if applicable
+        if (draw.type === 'rectangle' && pixels.length >= 2 && pixels[0].x !== undefined && pixels[1].x !== undefined) {
+          const [p1, p2] = pixels;
+          const edges = [
+            [p1.x, p1.y, p2.x, p1.y],
+            [p2.x, p1.y, p2.x, p2.y],
+            [p2.x, p2.y, p1.x, p2.y],
+            [p1.x, p2.y, p1.x, p1.y],
+          ];
+          edges.forEach(([x1, y1, x2, y2]) => {
+            const segDist = pointToSegmentDist(clickX, clickY, x1, y1, x2, y2);
+            if (segDist < minDistance) {
+              minDistance = segDist;
+              closestDrawingId = draw.id;
+            }
+          });
+        }
+      });
+
+      if (closestDrawingId && minDistance < 24) {
+        DrawingManager.getInstance().removeDrawing(closestDrawingId);
+        return true;
+      }
+      return false;
+    };
+
+    const convertClampedPoint = (clientX: number, clientY: number) => {
+      if (!chartRef.current || !chartContainerRef.current) return null;
+      const rect = chartContainerRef.current.getBoundingClientRect();
+      const x = Math.max(0, Math.min(rect.width, clientX - rect.left));
+      const y = Math.max(0, Math.min(rect.height, clientY - rect.top));
+      const coord = (chartRef.current as any).convertFromPixel({ x, y }, { paneId: 'candle_pane' }) as any;
+      if (coord && coord.value !== undefined) {
+        return {
+          timestamp: coord.timestamp,
+          dataIndex: coord.dataIndex,
+          value: coord.value,
+        };
+      }
+      return null;
+    };
+
+    let eraserPressed = false;
+
     const onDragStart = (clientX: number, clientY: number) => {
       if (!chartRef.current || !chartContainerRef.current) return;
-      
-      const rect = chartContainerRef.current.getBoundingClientRect();
-      const x = clientX - rect.left;
-      const y = clientY - rect.top;
 
       if (drawingMode === 'eraser') {
-        handleEraserClick(x, y);
+        eraserPressed = true;
+        const rect = chartContainerRef.current.getBoundingClientRect();
+        handleEraserAt(clientX - rect.left, clientY - rect.top);
         return;
       }
 
       isDrawingBrushRef.current = true;
       brushPointsRef.current = [];
 
-      const coord = (chartRef.current as any).convertFromPixel({ x, y }, {}) as any;
-      if (coord && coord.timestamp && coord.value !== undefined) {
-        brushPointsRef.current.push({
-          timestamp: coord.timestamp,
-          value: coord.value
-        });
-
+      const pt = convertClampedPoint(clientX, clientY);
+      if (pt) {
+        brushPointsRef.current.push(pt);
         const overlayName = drawingMode === 'brush' ? 'brush' : 'highlighter';
         const tempId = chartRef.current.createOverlay({
           name: overlayName,
-          points: [{ timestamp: coord.timestamp, value: coord.value }]
+          points: [pt]
         });
         tempBrushOverlayIdRef.current = tempId as any;
       }
     };
 
     const onDragMove = (clientX: number, clientY: number) => {
-      if (!chartRef.current || !chartContainerRef.current || !isDrawingBrushRef.current || !tempBrushOverlayIdRef.current) return;
+      if (drawingMode === 'eraser' && eraserPressed && chartContainerRef.current) {
+        const rect = chartContainerRef.current.getBoundingClientRect();
+        handleEraserAt(clientX - rect.left, clientY - rect.top);
+        return;
+      }
 
-      const rect = chartContainerRef.current.getBoundingClientRect();
-      const x = clientX - rect.left;
-      const y = clientY - rect.top;
+      if (!chartRef.current || !isDrawingBrushRef.current || !tempBrushOverlayIdRef.current) return;
 
-      const coord = (chartRef.current as any).convertFromPixel({ x, y }, {}) as any;
-      if (coord && coord.timestamp && coord.value !== undefined) {
+      const pt = convertClampedPoint(clientX, clientY);
+      if (pt) {
         const lastPt = brushPointsRef.current[brushPointsRef.current.length - 1];
-        if (!lastPt || lastPt.timestamp !== coord.timestamp || lastPt.value !== coord.value) {
-          brushPointsRef.current.push({
-            timestamp: coord.timestamp,
-            value: coord.value
-          });
+        if (!lastPt || lastPt.timestamp !== pt.timestamp || lastPt.value !== pt.value) {
+          brushPointsRef.current.push(pt);
 
           chartRef.current.overrideOverlay({
             id: tempBrushOverlayIdRef.current,
@@ -550,8 +919,16 @@ const TradingChart: React.FC<TradingChartProps> = ({
     };
 
     const onDragEnd = () => {
+      if (drawingMode === 'eraser') {
+        if (eraserPressed) {
+          eraserPressed = false;
+          setDrawingMode(null);
+        }
+        return;
+      }
+
       if (!chartRef.current || !isDrawingBrushRef.current) return;
-      
+
       isDrawingBrushRef.current = false;
 
       if (tempBrushOverlayIdRef.current) {
@@ -580,81 +957,89 @@ const TradingChart: React.FC<TradingChartProps> = ({
         });
       }
 
+      brushPointsRef.current = [];
       setDrawingMode(null);
     };
 
     const handleCaptureMouseDown = (e: MouseEvent) => {
-      if (drawingMode === 'brush' || drawingMode === 'highlighter' || drawingMode === 'eraser') {
+      if (e.button !== 0) return;
+      if (Date.now() - lastTouchEndTimeRef.current < 450) return;
+      e.stopPropagation();
+      e.preventDefault();
+      onDragStart(e.clientX, e.clientY);
+    };
+
+    const handleWindowMouseMove = (e: MouseEvent) => {
+      if (isDrawingBrushRef.current || eraserPressed) {
         e.stopPropagation();
-        onDragStart(e.clientX, e.clientY);
+        onDragMove(e.clientX, e.clientY);
       }
     };
 
-    const handleCaptureMouseMove = (e: MouseEvent) => {
-      if (drawingMode === 'brush' || drawingMode === 'highlighter') {
-        if (isDrawingBrushRef.current) {
-          e.stopPropagation();
-          onDragMove(e.clientX, e.clientY);
-        }
-      }
-    };
-
-    const handleCaptureMouseUp = (e: MouseEvent) => {
-      if (drawingMode === 'brush' || drawingMode === 'highlighter') {
-        if (isDrawingBrushRef.current) {
-          e.stopPropagation();
-          onDragEnd();
-        }
+    const handleWindowMouseUp = (e: MouseEvent) => {
+      if (Date.now() - lastTouchEndTimeRef.current < 450) return;
+      if (isDrawingBrushRef.current || eraserPressed) {
+        e.stopPropagation();
+        onDragEnd();
       }
     };
 
     const handleCaptureTouchStart = (e: TouchEvent) => {
-      if (drawingMode === 'brush' || drawingMode === 'highlighter' || drawingMode === 'eraser') {
+      e.stopPropagation();
+      e.preventDefault();
+      const touch = e.touches[0];
+      if (touch) {
+        onDragStart(touch.clientX, touch.clientY);
+      }
+    };
+
+    const handleWindowTouchMove = (e: TouchEvent) => {
+      if (isDrawingBrushRef.current || eraserPressed) {
         e.stopPropagation();
+        e.preventDefault();
         const touch = e.touches[0];
         if (touch) {
-          onDragStart(touch.clientX, touch.clientY);
+          onDragMove(touch.clientX, touch.clientY);
         }
       }
     };
 
-    const handleCaptureTouchMove = (e: TouchEvent) => {
-      if (drawingMode === 'brush' || drawingMode === 'highlighter') {
-        if (isDrawingBrushRef.current) {
-          e.stopPropagation();
-          const touch = e.touches[0];
-          if (touch) {
-            onDragMove(touch.clientX, touch.clientY);
-          }
-        }
-      }
-    };
-
-    const handleCaptureTouchEnd = (e: TouchEvent) => {
-      if (drawingMode === 'brush' || drawingMode === 'highlighter') {
-        if (isDrawingBrushRef.current) {
-          e.stopPropagation();
-          onDragEnd();
-        }
+    const handleWindowTouchEnd = (e: TouchEvent) => {
+      lastTouchEndTimeRef.current = Date.now();
+      if (isDrawingBrushRef.current || eraserPressed) {
+        e.stopPropagation();
+        onDragEnd();
       }
     };
 
     container.addEventListener('mousedown', handleCaptureMouseDown, true);
-    container.addEventListener('mousemove', handleCaptureMouseMove, true);
-    container.addEventListener('mouseup', handleCaptureMouseUp, true);
-    container.addEventListener('touchstart', handleCaptureTouchStart, true);
-    container.addEventListener('touchmove', handleCaptureTouchMove, true);
-    container.addEventListener('touchend', handleCaptureTouchEnd, true);
+    window.addEventListener('mousemove', handleWindowMouseMove, true);
+    window.addEventListener('mouseup', handleWindowMouseUp, true);
+    container.addEventListener('touchstart', handleCaptureTouchStart, { capture: true, passive: false });
+    window.addEventListener('touchmove', handleWindowTouchMove, { capture: true, passive: false });
+    window.addEventListener('touchend', handleWindowTouchEnd, true);
+    window.addEventListener('touchcancel', handleWindowTouchEnd, true);
+    window.addEventListener('blur', onDragEnd);
 
     return () => {
       container.removeEventListener('mousedown', handleCaptureMouseDown, true);
-      container.removeEventListener('mousemove', handleCaptureMouseMove, true);
-      container.removeEventListener('mouseup', handleCaptureMouseUp, true);
+      window.removeEventListener('mousemove', handleWindowMouseMove, true);
+      window.removeEventListener('mouseup', handleWindowMouseUp, true);
       container.removeEventListener('touchstart', handleCaptureTouchStart, true);
-      container.removeEventListener('touchmove', handleCaptureTouchMove, true);
-      container.removeEventListener('touchend', handleCaptureTouchEnd, true);
+      window.removeEventListener('touchmove', handleWindowTouchMove, true);
+      window.removeEventListener('touchend', handleWindowTouchEnd, true);
+      window.removeEventListener('touchcancel', handleWindowTouchEnd, true);
+      window.removeEventListener('blur', onDragEnd);
+
+      isDrawingBrushRef.current = false;
+      eraserPressed = false;
+      brushPointsRef.current = [];
+      if (tempBrushOverlayIdRef.current && chartRef.current) {
+        chartRef.current.removeOverlay(tempBrushOverlayIdRef.current);
+        tempBrushOverlayIdRef.current = null;
+      }
     };
-  }, [drawingMode]);
+  }, [drawingMode, setDrawingMode]);
 
   // Handle Barrier overlay displaying
   useEffect(() => {

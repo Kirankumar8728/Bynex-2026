@@ -12,6 +12,7 @@
     "verify:deriv": "tsx scripts/verify-deriv-integration.ts"
   },
   "dependencies": {
+    "@binary-com/binary-document-uploader": "^2.4.8",
     "@google/genai": "^1.45.0",
     "@tailwindcss/vite": "^4.2.0",
     "@types/archiver": "^7.0.0",

@@ -27,6 +27,7 @@ import { AnimatedNumber } from './components/AnimatedNumber';
 import { AdminTraderPanel } from './components/AdminTraderPanel';
 import { EmailOptInModal } from './components/EmailOptInModal';
 import { NotificationCenter } from './components/NotificationCenter';
+import { KycVerificationModal } from './components/KycVerificationModal';
 
 const TradingChart = lazy(() => import('./components/TradingChart'));
 import { 
@@ -319,6 +320,7 @@ const App: React.FC = () => {
   const [isReferralDataLoading, setIsReferralDataLoading] = useState(false);
   const [showGuideModal, setShowGuideModal] = useState(false);
   const [showKycModal, setShowKycModal] = useState(false);
+  const [showInAppKycModal, setShowInAppKycModal] = useState(false);
   const [isCreatingRealAccount, setIsCreatingRealAccount] = useState(false);
   const [isSyncingAccounts, setIsSyncingAccounts] = useState(false);
   const [dismissedRealBanner, setDismissedRealBanner] = useState(false);
@@ -2022,21 +2024,20 @@ const App: React.FC = () => {
                           ? 'Demo accounts allow instant paper trading without mandatory KYC.'
                           : kycState === 'verified'
                           ? 'Deriv has verified your identity. Full cashier deposits, P2P, and withdrawals are unlocked.'
-                          : 'Checked live against Deriv. Complete KYC on Deriv, then tap Re-check Status.'}
+                          : 'Checked live against Deriv API. Complete your KYC directly in-app, then re-check status.'}
                       </p>
                     </div>
 
                     {!account.is_virtual && (
                       <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
                         {kycState !== 'verified' && (
-                          <a 
-                            href="https://app.deriv.com/account/proof-of-identity"
-                            target="_blank"
-                            rel="noopener noreferrer"
+                          <button
+                            type="button"
+                            onClick={() => setShowInAppKycModal(true)}
                             className="px-4 py-2.5 bg-red-600 hover:bg-red-500 rounded-xl text-xs font-black uppercase tracking-wider text-white transition-colors shadow-lg shadow-red-600/20 text-center"
                           >
                             Complete KYC
-                          </a>
+                          </button>
                         )}
                         <button
                           onClick={() => void refreshAccountStatus()}
@@ -2441,7 +2442,7 @@ const App: React.FC = () => {
               
               <section>
                 <h4 className="text-white font-bold uppercase mb-2">5. Real Account &amp; KYC Verification</h4>
-                <p>Complete KYC (Proof of Identity &amp; Address) on Deriv to unlock full cashier deposits, P2P, and instant withdrawals. You can manage KYC anytime in Profile &amp; Account Settings.</p>
+                <p>Complete KYC (Proof of Identity &amp; Address) directly via Deriv API inside Profile &amp; Account Settings to unlock full cashier deposits, P2P, and instant withdrawals.</p>
               </section>
             </div>
             
@@ -2509,16 +2510,17 @@ const App: React.FC = () => {
               </div>
 
               <div className="space-y-2.5 pt-1">
-                <a
-                  href="https://app.deriv.com/account/proof-of-identity"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={() => setShowKycModal(false)}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowKycModal(false);
+                    setShowInAppKycModal(true);
+                  }}
                   className="w-full py-3.5 bg-red-600 hover:bg-red-500 text-white rounded-2xl font-black text-xs uppercase tracking-wider shadow-lg shadow-red-600/20 transition-all flex items-center justify-center gap-2"
                 >
                   <ShieldCheck className="w-4 h-4" />
-                  <span>Complete KYC on Deriv</span>
-                </a>
+                  <span>Complete KYC Now</span>
+                </button>
 
                 <button
                   onClick={async () => {
@@ -2554,6 +2556,11 @@ const App: React.FC = () => {
         onSubscribed={() => {
           setCustomAlert('Email alerts subscribed! You can receive trade updates and announcements.');
         }}
+      />
+
+      <KycVerificationModal
+        isOpen={showInAppKycModal}
+        onClose={() => setShowInAppKycModal(false)}
       />
     </>
   );
@@ -2907,15 +2914,16 @@ const App: React.FC = () => {
                       </button>
                     ) : (!account.is_virtual && !isKycVerified) ? (
                       <div className="grid grid-cols-2 gap-2 pt-1">
-                        <a
-                          href="https://app.deriv.com/account/proof-of-identity"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() => setShowAccountMenu(false)}
-                          className="py-3 bg-amber-500/20 border border-amber-500/40 text-amber-300 rounded-2xl font-black text-[10px] uppercase text-center"
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowAccountMenu(false);
+                            setShowInAppKycModal(true);
+                          }}
+                          className="py-3 bg-amber-500/20 border border-amber-500/40 text-amber-300 rounded-2xl font-black text-[10px] uppercase text-center hover:bg-amber-500/30 transition-colors"
                         >
                           Complete KYC
-                        </a>
+                        </button>
                         <button
                           onClick={() => void refreshAccountStatus()}
                           disabled={isAccountStatusLoading}
@@ -3256,15 +3264,16 @@ const App: React.FC = () => {
                           </button>
                         ) : (!account.is_virtual && !isKycVerified) ? (
                           <div className="grid grid-cols-2 gap-2 mt-2">
-                            <a
-                              href="https://app.deriv.com/account/proof-of-identity"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={() => setShowAccountMenu(false)}
-                              className="p-2.5 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-black uppercase text-center"
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowAccountMenu(false);
+                                setShowInAppKycModal(true);
+                              }}
+                              className="p-2.5 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-black uppercase text-center hover:bg-amber-500/30 transition-colors"
                             >
                               Complete KYC
-                            </a>
+                            </button>
                             <button
                               onClick={() => void refreshAccountStatus()}
                               disabled={isAccountStatusLoading}

@@ -24,7 +24,19 @@ import {
   WalletTransactionsResponse,
   PaymentAgent,
 } from '../src/services/derivApiService';
-import { getInMemoryToken, clearInMemoryToken, initiatePaymentScopeAuth } from '../src/services/authService';
+import {
+  getInMemoryToken,
+  clearInMemoryToken,
+  initiatePaymentScopeAuth,
+  initiateKycScopeAuth,
+} from '../src/services/authService';
+import {
+  MAX_KYC_FILE_BYTES,
+  DerivDocumentUploadParams,
+  computeMd5Hex,
+  detectDerivDocumentFormat,
+  buildDerivBinaryUploadFrames,
+} from '../src/services/derivDocumentUploader';
 import { ProposalEngine } from '../services/ProposalEngine';
 
 // ============================================================================
@@ -78,6 +90,12 @@ const useProvideDeriv = () => {
   const [proposalTrigger, setProposalTrigger] = useState(0);
   const [accountStatus, setAccountStatus] = useState<any>(null);
   const [isAccountStatusLoading, setIsAccountStatusLoading] = useState(false);
+  const [kycAuthStatus, setKycAuthStatus] = useState<any>(null);
+  const [accountSettings, setAccountSettings] = useState<any>(null);
+  const [residenceList, setResidenceList] = useState<any[]>([]);
+  const [isKycLoading, setIsKycLoading] = useState(false);
+  const [kycError, setKycError] = useState<string | null>(null);
+  const [kycErrorCode, setKycErrorCode] = useState<string | null>(null);
   const [availableCurrencies, setAvailableCurrencies] = useState<string[]>([
     'USD', 'EUR', 'GBP', 'AUD', 'BTC', 'ETH', 'LTC', 'eUSDT', 'tUSDT', 'USDC', 'XRP'
   ]);
@@ -154,6 +172,18 @@ const useProvideDeriv = () => {
   const historyLoadingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastStatementAtRef = useRef<number>(0);
   const statementInFlightRef = useRef<boolean>(false);
+  const pendingRpcRequestsRef = useRef<Map<number, {
+    resolve: (data: any) => void;
+    reject: (err: Error & { code?: string }) => void;
+    timeoutId: ReturnType<typeof setTimeout>;
+  }>>(new Map());
+  const pendingDocUploadRef = useRef<Map<number, {
+    bytes: Uint8Array;
+    expectedChecksum: string;
+    resolve: (data: any) => void;
+    reject: (err: Error & { code?: string }) => void;
+    timeoutId: ReturnType<typeof setTimeout>;
+  }>>(new Map());
 
   const nextReqId = useCallback(() => {
     reqIdCounterRef.current += 1;
@@ -474,6 +504,7 @@ const useProvideDeriv = () => {
         socket.send(JSON.stringify({ transaction: 1, subscribe: 1, req_id: nextReqId() }));
         setIsAccountStatusLoading(true);
         socket.send(JSON.stringify({ get_account_status: 1, req_id: nextReqId() }));
+        socket.send(JSON.stringify({ kyc_auth_status: 1, req_id: nextReqId() }));
         requestProfitTable({ force: true, showLoading: false });
         requestStatement(50, true);
         socket.send(JSON.stringify({ proposal_open_contract: 1, subscribe: 1, req_id: nextReqId() }));
@@ -499,6 +530,75 @@ const useProvideDeriv = () => {
         }
         if (import.meta.env.DEV) {
           console.log('[DEBUG AUTH] Received:', data.msg_type, data);
+        }
+
+        const responseReqId = typeof data.req_id === 'number' ? data.req_id : Number(data.req_id);
+        if (responseReqId && pendingDocUploadRef.current.has(responseReqId)) {
+          const pendingUpload = pendingDocUploadRef.current.get(responseReqId)!;
+          if (data.error) {
+            clearTimeout(pendingUpload.timeoutId);
+            pendingDocUploadRef.current.delete(responseReqId);
+            const errObj = Object.assign(
+              new Error(data.error?.message || 'Document upload failed'),
+              { code: data.error?.code ? String(data.error.code) : undefined }
+            );
+            pendingUpload.reject(errObj);
+            return;
+          }
+          if (data.msg_type === 'document_upload' && data.document_upload) {
+            const docRes = data.document_upload;
+            if (!docRes.checksum) {
+              // Handshake stage complete: stream framed 16KB binary chunks + terminating EOF chunk
+              try {
+                const uploadId = Number(docRes.upload_id);
+                const callType = Number(docRes.call_type);
+                const frames = buildDerivBinaryUploadFrames(pendingUpload.bytes, uploadId, callType);
+                for (const frame of frames) {
+                  if (socket.readyState !== WebSocket.OPEN) {
+                    throw new Error('WebSocket connection closed during document upload.');
+                  }
+                  socket.send(frame);
+                }
+              } catch (streamErr) {
+                clearTimeout(pendingUpload.timeoutId);
+                pendingDocUploadRef.current.delete(responseReqId);
+                pendingUpload.reject(
+                  streamErr instanceof Error ? streamErr : new Error('Failed to stream document chunks')
+                );
+              }
+              return;
+            }
+            // Final confirmation stage received with server checksum & size
+            clearTimeout(pendingUpload.timeoutId);
+            pendingDocUploadRef.current.delete(responseReqId);
+            const serverChecksum = String(docRes.checksum || '').toLowerCase();
+            const serverSize = Number(docRes.size || 0);
+            if (serverChecksum && serverChecksum !== pendingUpload.expectedChecksum.toLowerCase()) {
+              pendingUpload.reject(new Error('Document checksum mismatch after upload. Please try again.'));
+              return;
+            }
+            if (serverSize && serverSize !== pendingUpload.bytes.length) {
+              pendingUpload.reject(new Error('Uploaded file size mismatch. Please try again.'));
+              return;
+            }
+            pendingUpload.resolve(docRes);
+            return;
+          }
+        }
+
+        if (responseReqId && pendingRpcRequestsRef.current.has(responseReqId)) {
+          const pendingRpc = pendingRpcRequestsRef.current.get(responseReqId)!;
+          clearTimeout(pendingRpc.timeoutId);
+          pendingRpcRequestsRef.current.delete(responseReqId);
+          if (data.error) {
+            const errObj = Object.assign(
+              new Error(data.error?.message || 'Deriv API request failed'),
+              { code: data.error?.code ? String(data.error.code) : undefined }
+            );
+            pendingRpc.reject(errObj);
+            return;
+          }
+          pendingRpc.resolve(data);
         }
         
         if (data.error) {
@@ -654,6 +754,17 @@ const useProvideDeriv = () => {
           case 'get_account_status':
             setIsAccountStatusLoading(false);
             setAccountStatus(data.get_account_status);
+            break;
+          case 'kyc_auth_status':
+            setKycAuthStatus(data.kyc_auth_status);
+            break;
+          case 'get_settings':
+            setAccountSettings(data.get_settings);
+            break;
+          case 'residence_list':
+            if (Array.isArray(data.residence_list)) {
+              setResidenceList(data.residence_list);
+            }
             break;
           case 'buy':
             setIsTrading(false);
@@ -952,6 +1063,16 @@ const useProvideDeriv = () => {
           console.log(`Deriv Auth WebSocket Closed (Code: ${event.code}, Reason: ${event.reason || 'None'}).`);
         }
         if (pingIntervalAuth.current) clearInterval(pingIntervalAuth.current);
+        pendingRpcRequestsRef.current.forEach((entry) => {
+          clearTimeout(entry.timeoutId);
+          entry.reject(new Error('WebSocket connection closed'));
+        });
+        pendingRpcRequestsRef.current.clear();
+        pendingDocUploadRef.current.forEach((entry) => {
+          clearTimeout(entry.timeoutId);
+          entry.reject(new Error('WebSocket connection closed during upload'));
+        });
+        pendingDocUploadRef.current.clear();
         setIsReconnecting(true);
         if (event.code !== 1000) {
           setError('Secure connection lost. Reconnecting...');
@@ -1527,17 +1648,261 @@ const useProvideDeriv = () => {
     }
     setIsAccountStatusLoading(true);
     authWs.current.send(JSON.stringify({ get_account_status: 1, req_id: nextReqId() }));
+    authWs.current.send(JSON.stringify({ kyc_auth_status: 1, req_id: nextReqId() }));
     return true;
   }, [nextReqId]);
+
+  const sendAuthRpc = useCallback(<T = any>(payload: Record<string, unknown>, timeoutMs: number = 25000): Promise<T> => {
+    return new Promise<T>((resolve, reject) => {
+      const socket = authWs.current;
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        reject(new Error('Deriv authenticated WebSocket is not connected yet.'));
+        return;
+      }
+      const reqId = nextReqId();
+      const timeoutId = setTimeout(() => {
+        pendingRpcRequestsRef.current.delete(reqId);
+        reject(new Error('Deriv API request timed out. Please try again.'));
+      }, timeoutMs);
+
+      pendingRpcRequestsRef.current.set(reqId, { resolve, reject, timeoutId });
+      try {
+        socket.send(JSON.stringify({ ...payload, req_id: reqId }));
+      } catch (err) {
+        clearTimeout(timeoutId);
+        pendingRpcRequestsRef.current.delete(reqId);
+        reject(err instanceof Error ? err : new Error('Failed to send WebSocket request'));
+      }
+    });
+  }, [nextReqId]);
+
+  const refreshKycDetails = useCallback(async () => {
+    if (authWs.current?.readyState !== WebSocket.OPEN) {
+      setKycError('Connect your Real Deriv account to load KYC verification details.');
+      return null;
+    }
+    setIsKycLoading(true);
+    setKycError(null);
+    setKycErrorCode(null);
+
+    try {
+      const tasks: Array<Promise<any>> = [
+        sendAuthRpc({ get_account_status: 1 }),
+        sendAuthRpc({ kyc_auth_status: 1 }),
+        sendAuthRpc({ get_settings: 1 }),
+      ];
+      if (residenceList.length === 0) {
+        tasks.push(sendAuthRpc({ residence_list: 1 }));
+      }
+
+      const results = await Promise.allSettled(tasks);
+      const statusRes = results[0];
+      const kycRes = results[1];
+      const settingsRes = results[2];
+      const resListRes = results[3];
+
+      if (statusRes.status === 'fulfilled' && statusRes.value?.get_account_status) {
+        setAccountStatus(statusRes.value.get_account_status);
+      }
+      if (kycRes.status === 'fulfilled' && kycRes.value?.kyc_auth_status) {
+        setKycAuthStatus(kycRes.value.kyc_auth_status);
+      }
+      if (settingsRes.status === 'fulfilled' && settingsRes.value?.get_settings) {
+        setAccountSettings(settingsRes.value.get_settings);
+      }
+      if (resListRes && resListRes.status === 'fulfilled' && Array.isArray(resListRes.value?.residence_list)) {
+        setResidenceList(resListRes.value.residence_list);
+      }
+
+      // Surface first meaningful error (e.g., missing scope on get_settings / kyc_auth_status)
+      const firstRejected = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+      if (firstRejected) {
+        const err = firstRejected.reason as Error & { code?: string };
+        setKycError(err?.message || 'Unable to fetch some KYC details.');
+        setKycErrorCode(err?.code || null);
+      }
+
+      return {
+        accountStatus: statusRes.status === 'fulfilled' ? statusRes.value?.get_account_status : accountStatus,
+        kycAuthStatus: kycRes.status === 'fulfilled' ? kycRes.value?.kyc_auth_status : kycAuthStatus,
+        accountSettings: settingsRes.status === 'fulfilled' ? settingsRes.value?.get_settings : accountSettings,
+      };
+    } finally {
+      setIsKycLoading(false);
+    }
+  }, [accountSettings, accountStatus, kycAuthStatus, residenceList.length, sendAuthRpc]);
+
+  const updateKycSettings = useCallback(async (fields: Record<string, unknown>) => {
+    setIsKycLoading(true);
+    setKycError(null);
+    setKycErrorCode(null);
+    try {
+      const cleaned: Record<string, unknown> = {};
+      Object.entries(fields).forEach(([key, val]) => {
+        if (val !== undefined && val !== null && String(val).trim() !== '') {
+          cleaned[key] = typeof val === 'string' ? val.trim() : val;
+        }
+      });
+      const res = await sendAuthRpc({ set_settings: 1, ...cleaned });
+      await refreshKycDetails();
+      return res;
+    } catch (err: unknown) {
+      const e = err as Error & { code?: string };
+      setKycError(e?.message || 'Failed to update profile settings on Deriv.');
+      setKycErrorCode(e?.code || null);
+      throw err;
+    } finally {
+      setIsKycLoading(false);
+    }
+  }, [refreshKycDetails, sendAuthRpc]);
+
+  const submitIdentityVerificationDocument = useCallback(async (params: {
+    issuingCountry: string;
+    documentType: string;
+    documentNumber: string;
+    additionalNumber?: string;
+  }) => {
+    setIsKycLoading(true);
+    setKycError(null);
+    setKycErrorCode(null);
+    try {
+      const payload: Record<string, unknown> = {
+        identity_verification_document_add: 1,
+        issuing_country: params.issuingCountry.trim().toLowerCase(),
+        document_type: params.documentType.trim(),
+        document_number: params.documentNumber.trim(),
+      };
+      if (params.additionalNumber && params.additionalNumber.trim()) {
+        payload.additional_document_number = params.additionalNumber.trim();
+      }
+      const res = await sendAuthRpc(payload);
+      await refreshKycDetails();
+      return res;
+    } catch (err: unknown) {
+      const e = err as Error & { code?: string };
+      setKycError(e?.message || 'Identity verification submission failed.');
+      setKycErrorCode(e?.code || null);
+      throw err;
+    } finally {
+      setIsKycLoading(false);
+    }
+  }, [refreshKycDetails, sendAuthRpc]);
+
+  const uploadKycDocument = useCallback(async (
+    file: File,
+    params: DerivDocumentUploadParams
+  ) => {
+    const socket = authWs.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      throw new Error('Deriv authenticated WebSocket is not connected.');
+    }
+    if (file.size <= 0) {
+      throw new Error('Selected file is empty.');
+    }
+    if (file.size > MAX_KYC_FILE_BYTES) {
+      throw new Error('File exceeds Deriv 8 MB maximum limit.');
+    }
+    const format = params.documentFormat || detectDerivDocumentFormat(file);
+    if (!format) {
+      throw new Error('Unsupported file format. Please upload PNG, JPG, JPEG, or PDF.');
+    }
+
+    setIsKycLoading(true);
+    setKycError(null);
+    setKycErrorCode(null);
+
+    try {
+      const buffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      const expectedChecksum = computeMd5Hex(bytes);
+      const reqId = nextReqId();
+
+      const uploadResult = await new Promise<any>((resolve, reject) => {
+        const timeoutId = setTimeout(() => {
+          pendingDocUploadRef.current.delete(reqId);
+          reject(new Error('Document upload timed out. Please try a smaller file or stable connection.'));
+        }, 60000);
+
+        pendingDocUploadRef.current.set(reqId, {
+          bytes,
+          expectedChecksum,
+          resolve,
+          reject,
+          timeoutId,
+        });
+
+        const payload: Record<string, unknown> = {
+          document_upload: 1,
+          document_type: params.documentType,
+          document_format: format,
+          file_size: bytes.length,
+          expected_checksum: expectedChecksum,
+          passthrough: { document_upload: true },
+          req_id: reqId,
+        };
+        if (params.documentId && params.documentId.trim()) {
+          payload.document_id = params.documentId.trim();
+        }
+        if (params.lifetimeValid) {
+          payload.lifetime_valid = 1;
+        } else if (params.expirationDate && params.expirationDate.trim()) {
+          payload.expiration_date = params.expirationDate.trim();
+        }
+        if (params.pageType) {
+          payload.page_type = params.pageType;
+        }
+        if (params.documentIssuingCountry && params.documentIssuingCountry.trim()) {
+          payload.document_issuing_country = params.documentIssuingCountry.trim().toLowerCase();
+        }
+
+        if (socket.readyState !== WebSocket.OPEN) {
+          clearTimeout(timeoutId);
+          pendingDocUploadRef.current.delete(reqId);
+          reject(new Error('Deriv authenticated WebSocket closed before upload started.'));
+          return;
+        }
+
+        socket.send(JSON.stringify(payload));
+      });
+
+      await refreshKycDetails();
+      return { uploadResult, checksum: expectedChecksum };
+    } catch (err: unknown) {
+      const e = err as Error & { code?: string };
+      setKycError(e?.message || 'Document upload failed.');
+      setKycErrorCode(e?.code || null);
+      throw err;
+    } finally {
+      setIsKycLoading(false);
+    }
+  }, [nextReqId, refreshKycDetails]);
+
+  const authorizeKycScope = useCallback(async () => {
+    try {
+      await initiateKycScopeAuth();
+    } catch (err: unknown) {
+      setKycError(err instanceof Error ? err.message : 'Unable to start KYC scope authorization');
+    }
+  }, []);
 
   const kycState = React.useMemo<'verified' | 'pending' | 'rejected' | 'unverified' | 'demo' | 'loading'>(() => {
     if (!account) return 'unverified';
     if (account.is_virtual) return 'demo';
-    if (isAccountStatusLoading && !accountStatus) return 'loading';
-    if (!accountStatus) return 'unverified';
+    if (isAccountStatusLoading && !accountStatus && !kycAuthStatus) return 'loading';
+    if (!accountStatus && !kycAuthStatus) return 'unverified';
 
-    const identityStatus = String(accountStatus?.authentication?.identity?.status || 'none').toLowerCase();
-    const docStatus = String(accountStatus?.authentication?.document?.status || 'none').toLowerCase();
+    const identityStatus = String(
+      kycAuthStatus?.poi?.status ||
+      kycAuthStatus?.identity?.status ||
+      accountStatus?.authentication?.identity?.status ||
+      'none'
+    ).toLowerCase();
+    const docStatus = String(
+      kycAuthStatus?.poa?.status ||
+      kycAuthStatus?.document?.status ||
+      accountStatus?.authentication?.document?.status ||
+      'none'
+    ).toLowerCase();
     const needsVerification =
       accountStatus?.authentication?.needs_verification === 1 ||
       accountStatus?.prompt_client_to_authenticate === 1;
@@ -1554,7 +1919,7 @@ const useProvideDeriv = () => {
     }
     if (identityStatus === 'pending' || docStatus === 'pending') return 'pending';
     return 'unverified';
-  }, [account, accountStatus, isAccountStatusLoading]);
+  }, [account, accountStatus, kycAuthStatus, isAccountStatusLoading]);
 
   const createNewRealAccount = useCallback(async (currency: string = 'USD') => {
     const token = getInMemoryToken().accessToken;
@@ -1836,6 +2201,12 @@ const useProvideDeriv = () => {
     accountStatus,
     isAccountStatusLoading,
     kycState,
+    kycAuthStatus,
+    accountSettings,
+    residenceList,
+    isKycLoading,
+    kycError,
+    kycErrorCode,
     availableCurrencies,
     sellErrors,
     error,
@@ -1857,6 +2228,7 @@ const useProvideDeriv = () => {
     fetchWalletTransactions,
     fetchStatement,
     authorizePaymentScope,
+    authorizeKycScope,
     requestCashierLink,
     clearCashierState,
     sendVerifyEmail,
@@ -1868,6 +2240,10 @@ const useProvideDeriv = () => {
     clearTransferStatus,
     refreshAccounts,
     refreshAccountStatus,
+    refreshKycDetails,
+    updateKycSettings,
+    submitIdentityVerificationDocument,
+    uploadKycDocument,
     addDerivWallet,
     send, 
     login, 

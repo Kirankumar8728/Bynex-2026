@@ -5,7 +5,9 @@ import { DrawingManager, Drawing } from '../services/DrawingManager';
 export const useDrawings = () => {
   const [drawings, setDrawings] = useState<Drawing[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [drawingMode, setDrawingMode] = useState<string | null>(null);
+  const [drawingMode, setDrawingModeState] = useState<string | null>(() =>
+    DrawingManager.getInstance().getDrawingMode()
+  );
 
   useEffect(() => {
     const manager = DrawingManager.getInstance();
@@ -15,12 +17,22 @@ export const useDrawings = () => {
       setSelectedId(manager.getSelectedDrawingId());
     };
 
+    const handleModeChange = (mode: string | null) => {
+      setDrawingModeState(mode);
+    };
+
     manager.registerListener(handleDrawingsChange);
+    manager.registerModeListener(handleModeChange);
 
     return () => {
       manager.unregisterListener(handleDrawingsChange);
+      manager.unregisterModeListener(handleModeChange);
     };
   }, []);
+
+  const setDrawingMode = (mode: string | null) => {
+    DrawingManager.getInstance().setDrawingMode(mode);
+  };
 
   const addDrawing = (drawing: Omit<Drawing, 'id'>) => {
     return DrawingManager.getInstance().addDrawing(drawing);

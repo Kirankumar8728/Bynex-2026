@@ -19,7 +19,9 @@ export class DrawingManager {
   private undoStack: Drawing[][] = [];
   private redoStack: Drawing[][] = [];
   private chart: Chart | null = null;
+  private drawingMode: string | null = null;
   private listeners: Set<(drawings: Drawing[]) => void> = new Set();
+  private modeListeners: Set<(mode: string | null) => void> = new Set();
 
   private constructor() {
     // Load from local storage if available
@@ -43,6 +45,26 @@ export class DrawingManager {
   public setChart(chart: Chart) {
     this.chart = chart;
     this.syncToChart();
+  }
+
+  public getDrawingMode(): string | null {
+    return this.drawingMode;
+  }
+
+  public setDrawingMode(mode: string | null) {
+    const normalized = !mode || mode === 'cursor' ? null : mode;
+    if (this.drawingMode === normalized) return;
+    this.drawingMode = normalized;
+    this.modeListeners.forEach(l => l(this.drawingMode));
+  }
+
+  public registerModeListener(listener: (mode: string | null) => void) {
+    this.modeListeners.add(listener);
+    listener(this.drawingMode);
+  }
+
+  public unregisterModeListener(listener: (mode: string | null) => void) {
+    this.modeListeners.delete(listener);
   }
 
   public registerListener(listener: (drawings: Drawing[]) => void) {
