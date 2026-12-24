@@ -26,6 +26,8 @@ import { getInMemoryToken } from '../src/services/authService';
 interface LocalReferralSummary {
   totalUsers: number;
   totalReferrals: number;
+  totalClicks?: number;
+  totalSignups?: number;
   totalTradesTracked: number;
   totalCommissionAccrued: number;
   pendingWithdrawals: number;
@@ -35,6 +37,15 @@ interface LocalReferralSummary {
     referredUserId: string;
     firstTradedAt: string;
   }>;
+  storage?: {
+    engine: 'mysql' | 'local';
+    mysqlConfigured: boolean;
+    fallbackActive: boolean;
+  };
+}
+
+interface PartnerVerificationPanelProps {
+  adminToken: string;
 }
 
 const toDateInput = (d: Date) => d.toISOString().slice(0, 10);
@@ -59,7 +70,7 @@ const formatApiError = (err: unknown, fallback: string): string => {
   return err instanceof Error ? err.message : fallback;
 };
 
-export const PartnerVerificationPanel: React.FC = () => {
+export const PartnerVerificationPanel: React.FC<PartnerVerificationPanelProps> = ({ adminToken }) => {
   const defaults = getDefaultDates();
   const partner = getPartnerAttribution();
 
@@ -83,15 +94,19 @@ export const PartnerVerificationPanel: React.FC = () => {
   const [isCheckingTags, setIsCheckingTags] = useState(false);
 
   const loadLocalSummary = useCallback(async () => {
+    if (!adminToken) return;
     setIsLoadingLocal(true);
     setLocalError(null);
     try {
       const res = await fetch(`/api/admin/referrals?t=${Date.now()}`, {
-        headers: { 'Cache-Control': 'no-cache' },
+        headers: {
+          'Cache-Control': 'no-cache',
+          'Authorization': `Bearer ${adminToken}`,
+        },
       });
       const json = await res.json();
       if (!res.ok || !json.success) {
-        throw new Error(json.error || 'Could not load local referral database');
+        throw new Error(json.error || 'Could not load referral database');
       }
       setLocalSummary(json as LocalReferralSummary);
       if (!clientIdsInput && Array.isArray(json.clientIds) && json.clientIds.length > 0) {
@@ -102,7 +117,7 @@ export const PartnerVerificationPanel: React.FC = () => {
     } finally {
       setIsLoadingLocal(false);
     }
-  }, [clientIdsInput]);
+  }, [adminToken, clientIdsInput]);
 
   const loadLiveDerivStats = useCallback(async () => {
     const token = getInMemoryToken().accessToken;
@@ -188,20 +203,20 @@ export const PartnerVerificationPanel: React.FC = () => {
           </p>
         </div>
         <div>
-          <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Local Referral Store</p>
+          <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Active Database Engine</p>
           <p className="text-xs font-bold text-white mt-1 flex items-center gap-1.5">
             <Database className="w-3.5 h-3.5 text-emerald-400" />
-            Hostinger disk DB active
+            {localSummary?.storage?.engine === 'mysql' ? 'Hostinger MySQL Active' : 'Local Server Storage Active'}
           </p>
         </div>
       </div>
 
-      {/* Local Database Summary */}
+      {/* Database Summary */}
       <div className="bg-[#141922] border border-white/10 rounded-2xl p-4 space-y-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Database className="w-4 h-4 text-emerald-400" />
-            <h3 className="text-xs font-black uppercase tracking-wider text-white">Local Referral Database</h3>
+            <h3 className="text-xs font-black uppercase tracking-wider text-white">Referral Database Summary</h3>
           </div>
           <button
             onClick={() => void loadLocalSummary()}

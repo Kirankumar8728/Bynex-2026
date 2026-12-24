@@ -1,0 +1,1662 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  Bell,
+  CheckCircle2,
+  Database,
+  Download,
+  ExternalLink,
+  FileSpreadsheet,
+  KeyRound,
+  Loader2,
+  Lock,
+  LogOut,
+  Mail,
+  MousePointerClick,
+  RefreshCw,
+  Search,
+  Send,
+  ShieldCheck,
+  Trash2,
+  TrendingUp,
+  Upload,
+  UserPlus,
+  Users,
+  Wallet,
+} from 'lucide-react';
+import { format } from 'date-fns';
+import { PartnerVerificationPanel } from './PartnerVerificationPanel';
+
+interface AdminAuthStatus {
+  envConfigured: boolean;
+  hasClaimedSetup: boolean;
+  authenticated: boolean;
+  username: string | null;
+}
+
+interface AdminReferralSummary {
+  totalUsers: number;
+  totalReferrals: number;
+  totalClicks: number;
+  totalVisits: number;
+  totalSignups: number;
+  conversionRate: number;
+  totalTradesTracked: number;
+  totalCommissionAccrued: number;
+  pendingWithdrawals: number;
+  trafficBySource: Array<{ source: string; clicks: number; signups: number }>;
+  referrals: Array<{ referrerId: string; referredUserId: string; firstTradedAt: string }>;
+  events: Array<{
+    id: string;
+    eventType: 'click' | 'visit' | 'signup';
+    referrerId: string;
+    referredUserId: string | null;
+    source: string;
+    landingPath: string;
+    timestamp: string;
+  }>;
+  trades: Array<{
+    userId: string;
+    contractId: string;
+    buyPrice: number;
+    profit: number;
+    commission: number;
+    referrerId: string | null;
+    awardedTo: string;
+    timestamp: string;
+  }>;
+  balances: Array<{
+    userId: string;
+    balance: number;
+    referralsCount: number;
+    updatedAt: string;
+  }>;
+  storage: {
+    engine: 'mysql' | 'local';
+    mysqlConfigured: boolean;
+    fallbackActive: boolean;
+    lastError: string | null;
+  };
+}
+
+export type AdminWithdrawalStatus =
+  | 'pending'
+  | 'payment_on_hold'
+  | 'payment_sent'
+  | 'payment_successful'
+  | 'payment_canceled'
+  | 'paid'
+  | 'rejected';
+
+const normalizeWdStatus = (raw: unknown): Exclude<AdminWithdrawalStatus, 'paid' | 'rejected'> => {
+  const s = String(raw || '').toLowerCase();
+  if (s === 'paid' || s === 'payment_successful') return 'payment_successful';
+  if (s === 'rejected' || s === 'payment_canceled') return 'payment_canceled';
+  if (s === 'payment_on_hold') return 'payment_on_hold';
+  if (s === 'payment_sent') return 'payment_sent';
+  return 'pending';
+};
+
+const getWdStatusBadge = (status: AdminWithdrawalStatus) => {
+  const norm = normalizeWdStatus(status);
+  switch (norm) {
+    case 'payment_successful':
+      return { label: 'Payment Successful', cls: 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' };
+    case 'payment_sent':
+      return { label: 'Payment Sent', cls: 'bg-blue-500/20 text-blue-300 border border-blue-500/30' };
+    case 'payment_on_hold':
+      return { label: 'Payment On Hold', cls: 'bg-orange-500/20 text-orange-300 border border-orange-500/30' };
+    case 'payment_canceled':
+      return { label: 'Payment Canceled', cls: 'bg-red-500/20 text-red-300 border border-red-500/30' };
+    default:
+      return { label: 'Pending', cls: 'bg-amber-500/20 text-amber-300 border border-amber-500/30' };
+  }
+};
+
+interface AdminWithdrawal {
+  id: string;
+  userId: string;
+  amount: number;
+  currency?: string;
+  method: string;
+  details: string;
+  walletNickname?: string | null;
+  status: AdminWithdrawalStatus;
+  timestamp: number;
+  rejectionReason?: string | null;
+  statusNote?: string | null;
+  transactionId?: string | null;
+  updatedAt?: string;
+}
+
+interface EmailSubscriber {
+  id: string;
+  email: string;
+  name: string | null;
+  userId: string | null;
+  consentMarketing: boolean;
+  consentAt: string;
+  source: string;
+  createdAt: string;
+}
+
+interface EmailBroadcast {
+  id: string;
+  subject: string;
+  body: string;
+  recipientCount: number;
+  sentCount: number;
+  status: string;
+  errorSummary: string | null;
+  sentBy: string;
+  createdAt: string;
+}
+
+interface PushNotif {
+  id: string;
+  title: string;
+  body: string;
+  url: string | null;
+  targetSegment: string;
+  sentBy: string;
+  createdAt: string;
+}
+
+type AdminTab = 'referrals' | 'withdrawals' | 'emails' | 'push' | 'partners';
+
+export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExitToApp }) => {
+  // Token kept strictly in React memory (never persisted to localStorage)
+  const [adminToken, setAdminToken] = useState<string>('');
+  const [adminUser, setAdminUser] = useState<string>('');
+  const [authStatus, setAuthStatus] = useState<AdminAuthStatus | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
+  const [usernameInput, setUsernameInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [submittingAuth, setSubmittingAuth] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<AdminTab>('referrals');
+  const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Data state
+  const [summary, setSummary] = useState<AdminReferralSummary | null>(null);
+  const [withdrawals, setWithdrawals] = useState<AdminWithdrawal[]>([]);
+  const [subscribers, setSubscribers] = useState<EmailSubscriber[]>([]);
+  const [broadcasts, setBroadcasts] = useState<EmailBroadcast[]>([]);
+  const [smtpConfigured, setSmtpConfigured] = useState(false);
+  const [notifications, setNotifications] = useState<PushNotif[]>([]);
+  const [isLoadingData, setIsLoadingData] = useState(false);
+
+  // Filters
+  const [refSearch, setRefSearch] = useState('');
+  const [subSearch, setSubSearch] = useState('');
+
+  // Withdrawal status action & Deriv Wallet transfer state (token kept strictly in React memory)
+  const [paymentAgentConfigured, setPaymentAgentConfigured] = useState(false);
+  const [agentTokenInput, setAgentTokenInput] = useState('');
+  const [editingAction, setEditingAction] = useState<{
+    id: string;
+    targetStatus: 'payment_on_hold' | 'payment_sent' | 'payment_successful' | 'payment_canceled';
+    note: string;
+    txId: string;
+  } | null>(null);
+  const [walletDrawer, setWalletDrawer] = useState<{
+    id: string;
+    toNickname: string;
+    currency: string;
+    note: string;
+  } | null>(null);
+  const [walletTransferBusy, setWalletTransferBusy] = useState<string | null>(null);
+
+  // Import state
+  const [importing, setImporting] = useState(false);
+
+  // Email composer
+  const [emailSubject, setEmailSubject] = useState('');
+  const [emailBody, setEmailBody] = useState('');
+  const [testEmail, setTestEmail] = useState('');
+  const [sendingEmail, setSendingEmail] = useState(false);
+
+  // Push notification composer
+  const [pushTitle, setPushTitle] = useState('');
+  const [pushBody, setPushBody] = useState('');
+  const [pushUrl, setPushUrl] = useState('');
+  const [pushSegment, setPushSegment] = useState('all');
+  const [sendingPush, setSendingPush] = useState(false);
+
+  const loadAuthStatus = useCallback(async () => {
+    setAuthLoading(true);
+    try {
+      const res = await fetch('/api/admin/auth/status');
+      const data = await res.json();
+      setAuthStatus(data);
+    } catch {
+      setAuthError('Unable to reach server authentication endpoint.');
+    } finally {
+      setAuthLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAuthStatus();
+  }, [loadAuthStatus]);
+
+  const authHeaders = useCallback(
+    (extra?: Record<string, string>) => ({
+      Authorization: `Bearer ${adminToken}`,
+      ...(extra || {}),
+    }),
+    [adminToken]
+  );
+
+  const fetchAllAdminData = useCallback(async () => {
+    if (!adminToken) return;
+    setIsLoadingData(true);
+    try {
+      const [refRes, wdRes, subRes, notifRes] = await Promise.all([
+        fetch(`/api/admin/referrals?t=${Date.now()}`, { headers: authHeaders() }),
+        fetch(`/api/admin/withdrawals?t=${Date.now()}`, { headers: authHeaders() }),
+        fetch(`/api/admin/subscribers?t=${Date.now()}`, { headers: authHeaders() }),
+        fetch(`/api/notifications?t=${Date.now()}`),
+      ]);
+
+      if (refRes.status === 401) {
+        setAdminToken('');
+        setAdminUser('');
+        setAuthError('Session expired. Please sign in again.');
+        return;
+      }
+
+      const [refData, wdData, subData, notifData] = await Promise.all([
+        refRes.json(),
+        wdRes.json(),
+        subRes.json(),
+        notifRes.json(),
+      ]);
+
+      if (refData?.success) setSummary(refData);
+      if (wdData?.success && Array.isArray(wdData.withdrawals)) {
+        setWithdrawals(wdData.withdrawals);
+        setPaymentAgentConfigured(Boolean(wdData.paymentAgentConfigured));
+      }
+      if (subData?.success) {
+        setSubscribers(Array.isArray(subData.subscribers) ? subData.subscribers : []);
+        setBroadcasts(Array.isArray(subData.broadcasts) ? subData.broadcasts : []);
+        setSmtpConfigured(Boolean(subData.smtpConfigured));
+      }
+      if (notifData?.success && Array.isArray(notifData.notifications)) {
+        setNotifications(notifData.notifications);
+      }
+    } catch (err: unknown) {
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Failed to refresh admin data' });
+    } finally {
+      setIsLoadingData(false);
+    }
+  }, [adminToken, authHeaders]);
+
+  useEffect(() => {
+    if (adminToken) {
+      void fetchAllAdminData();
+    }
+  }, [adminToken, fetchAllAdminData]);
+
+  const handleLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setSubmittingAuth(true);
+    const endpoint =
+      authStatus && !authStatus.envConfigured && !authStatus.hasClaimedSetup
+        ? '/api/admin/auth/setup'
+        : '/api/admin/auth/login';
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: usernameInput.trim(), password: passwordInput }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success || !data.token) {
+        throw new Error(data.error || 'Authentication failed');
+      }
+      setAdminToken(data.token);
+      setAdminUser(data.username || usernameInput.trim());
+      setPasswordInput('');
+      await loadAuthStatus();
+    } catch (err: unknown) {
+      setAuthError(err instanceof Error ? err.message : 'Login failed');
+    } finally {
+      setSubmittingAuth(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    if (adminToken) {
+      await fetch('/api/admin/auth/logout', { method: 'POST', headers: authHeaders() }).catch(() => undefined);
+    }
+    setAdminToken('');
+    setAdminUser('');
+    setSummary(null);
+  };
+
+  const handleDownloadReferrals = async (formatType: 'csv' | 'json') => {
+    try {
+      const res = await fetch(`/api/admin/referrals/export?format=${formatType}`, {
+        headers: authHeaders(),
+      });
+      if (!res.ok) throw new Error('Export failed');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `bynex-refer-earn-full.${formatType}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setNotice({ type: 'ok', text: `Downloaded full Refer & Earn dataset as ${formatType.toUpperCase()}.` });
+    } catch (err: unknown) {
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Failed to export records' });
+    }
+  };
+
+  const handleUploadReferrals = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImporting(true);
+    setNotice(null);
+    try {
+      const text = await file.text();
+      const isCsv = file.name.toLowerCase().endsWith('.csv') || !text.trim().startsWith('{');
+      const bodyPayload = isCsv
+        ? { format: 'csv', csv: text }
+        : { format: 'json', data: JSON.parse(text) };
+
+      const res = await fetch('/api/admin/referrals/import', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(bodyPayload),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Import failed');
+      }
+      const imp = json.imported;
+      setNotice({
+        type: 'ok',
+        text: `Imported ${imp.balancesImported} balances, ${imp.referralsImported} referrals, ${imp.tradesImported} trades, ${imp.eventsImported} click/signup events.`,
+      });
+      await fetchAllAdminData();
+    } catch (err: unknown) {
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Invalid import file' });
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleWithdrawalDecision = async (
+    id: string,
+    status: 'payment_on_hold' | 'payment_sent' | 'payment_successful' | 'payment_canceled',
+    statusNote?: string,
+    transactionId?: string
+  ) => {
+    try {
+      const res = await fetch(`/api/admin/withdrawals/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          status,
+          statusNote: statusNote?.trim() || undefined,
+          transactionId: transactionId?.trim() || undefined,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Failed to update withdrawal');
+      }
+      const badge = getWdStatusBadge(status);
+      setNotice({ type: 'ok', text: `Withdrawal status updated to "${badge.label}".` });
+      setEditingAction(null);
+      await fetchAllAdminData();
+    } catch (err: unknown) {
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Failed to update withdrawal' });
+    }
+  };
+
+  const handleSendToDerivWallet = async (id: string, dryRun: boolean) => {
+    if (!walletDrawer || walletDrawer.id !== id) return;
+    setWalletTransferBusy(`${id}:${dryRun ? 'dry' : 'live'}`);
+    setNotice(null);
+    try {
+      const res = await fetch(`/api/admin/withdrawals/${encodeURIComponent(id)}/send-wallet`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          toNickname: walletDrawer.toNickname.trim(),
+          currency: walletDrawer.currency.trim().toUpperCase(),
+          statusNote: walletDrawer.note.trim() || undefined,
+          dryRun,
+          agentToken: agentTokenInput.trim() || undefined,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Deriv wallet payout failed');
+      }
+      setNotice({ type: 'ok', text: json.message || (dryRun ? 'Dry run check passed.' : 'Payment sent to Deriv Wallet.') });
+      if (!dryRun) {
+        setWalletDrawer(null);
+        await fetchAllAdminData();
+      }
+    } catch (err: unknown) {
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Deriv wallet payout failed' });
+    } finally {
+      setWalletTransferBusy(null);
+    }
+  };
+
+  const handleCheckWalletTransfer = async (id: string, requestId?: string | null) => {
+    setWalletTransferBusy(`${id}:poll`);
+    setNotice(null);
+    try {
+      const res = await fetch(`/api/admin/withdrawals/${encodeURIComponent(id)}/check-wallet-transfer`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          requestId: requestId || undefined,
+          agentToken: agentTokenInput.trim() || undefined,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Failed to check Deriv transfer status');
+      }
+      setNotice({ type: 'ok', text: `Deriv Wallet transfer status: ${json.transferStatus}` });
+      await fetchAllAdminData();
+    } catch (err: unknown) {
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Status check failed' });
+    } finally {
+      setWalletTransferBusy(null);
+    }
+  };
+
+  const handleSendEmailBroadcast = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSendingEmail(true);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/admin/emails/send', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          subject: emailSubject,
+          body: emailBody,
+          testEmail: testEmail.trim() || undefined,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Failed to send campaign');
+      }
+      setNotice({ type: 'ok', text: json.message || 'Email campaign processed.' });
+      setEmailSubject('');
+      setEmailBody('');
+      await fetchAllAdminData();
+    } catch (err: unknown) {
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Email send failed' });
+    } finally {
+      setSendingEmail(false);
+    }
+  };
+
+  const handleExportSubscribersCsv = () => {
+    const header = 'email,name,user_id,source,consent_at';
+    const escapeCell = (v: string) => `"${(/^[=+\-@\t\r]/.test(v) ? `'${v}` : v).replace(/"/g, '""')}"`;
+    const rows = subscribers.map((s) =>
+      [s.email, s.name || '', s.userId || '', s.source, s.consentAt].map(escapeCell).join(',')
+    );
+    const blob = new Blob([[header, ...rows].join('\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'bynex-subscribers.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDeleteSubscriber = async (id: string) => {
+    try {
+      const res = await fetch(`/api/admin/subscribers/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: authHeaders(),
+      });
+      const json = await res.json();
+      if (json.success) {
+        setSubscribers((prev) => prev.filter((s) => s.id !== id));
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSendPush = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSendingPush(true);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/admin/notifications', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          title: pushTitle,
+          body: pushBody,
+          url: pushUrl.trim() || undefined,
+          targetSegment: pushSegment,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Failed to publish notification');
+      }
+      setNotice({ type: 'ok', text: 'Push notification published to live users!' });
+      setPushTitle('');
+      setPushBody('');
+      setPushUrl('');
+      await fetchAllAdminData();
+    } catch (err: unknown) {
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Push publish failed' });
+    } finally {
+      setSendingPush(false);
+    }
+  };
+
+  const handleDeleteNotification = async (id: string) => {
+    try {
+      const res = await fetch(`/api/admin/notifications/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: authHeaders(),
+      });
+      const json = await res.json();
+      if (json.success) {
+        setNotifications((prev) => prev.filter((n) => n.id !== id));
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  // ============================================================================
+  // Login Gate (/admintrader)
+  // ============================================================================
+  if (!adminToken) {
+    const isFirstTimeSetup = Boolean(authStatus && !authStatus.envConfigured && !authStatus.hasClaimedSetup);
+
+    return (
+      <div className="min-h-screen bg-[#06090f] text-white flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-[#111722] border border-white/10 rounded-3xl p-7 space-y-6 shadow-2xl">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-red-600/15 border border-red-500/30 flex items-center justify-center text-red-500">
+                <Lock className="w-5 h-5" />
+              </div>
+              <div>
+                <p className="text-[10px] font-black uppercase tracking-widest text-red-400">
+                  Hidden Console
+                </p>
+                <h1 className="text-lg font-black text-white">/admintrader</h1>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onExitToApp}
+              className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-gray-300 flex items-center gap-1.5"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Terminal</span>
+            </button>
+          </div>
+
+          {authLoading ? (
+            <div className="py-10 flex flex-col items-center gap-3 text-gray-400 text-xs">
+              <Loader2 className="w-6 h-6 animate-spin text-red-500" />
+              <span>Checking admin configuration...</span>
+            </div>
+          ) : (
+            <form onSubmit={handleLoginSubmit} className="space-y-4">
+              {isFirstTimeSetup ? (
+                <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 leading-relaxed">
+                  <strong>First-Time Admin Setup:</strong> Set <code>ADMIN_USERNAME</code> and{' '}
+                  <code>ADMIN_PASSWORD</code> in your server <code>.env</code> file, or create your initial admin account below.
+                </div>
+              ) : (
+                <div className="p-3 rounded-2xl bg-white/5 border border-white/10 text-[11px] text-gray-300 flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>
+                    {authStatus?.envConfigured
+                      ? 'Authenticating against server .env ADMIN_USERNAME / ADMIN_PASSWORD.'
+                      : 'Sign in with your administrator credentials.'}
+                  </span>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[10px] font-black uppercase tracking-wider text-gray-400 mb-1.5">
+                  Admin Username
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoComplete="username"
+                  value={usernameInput}
+                  onChange={(e) => setUsernameInput(e.target.value)}
+                  placeholder="Enter admin username"
+                  className="w-full bg-[#090d14] border border-white/10 rounded-xl px-4 py-3 text-sm text-white outline-none focus:border-red-500/60"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-black uppercase tracking-wider text-gray-400 mb-1.5">
+                  Admin Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  autoComplete={isFirstTimeSetup ? 'new-password' : 'current-password'}
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  placeholder={isFirstTimeSetup ? 'Min 8 characters' : '••••••••••••'}
+                  className="w-full bg-[#090d14] border border-white/10 rounded-xl px-4 py-3 text-sm text-white outline-none focus:border-red-500/60"
+                />
+              </div>
+
+              {authError && (
+                <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/30 text-xs font-bold text-red-300">
+                  {authError}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={submittingAuth}
+                className="w-full py-3.5 bg-red-600 hover:bg-red-500 disabled:opacity-60 text-white rounded-2xl font-black text-xs uppercase tracking-wider shadow-lg shadow-red-600/20 flex items-center justify-center gap-2 transition-colors"
+              >
+                {submittingAuth && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{isFirstTimeSetup ? 'Create Admin & Sign In' : 'Sign In to /admintrader'}</span>
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // Authenticated /admintrader Dashboard
+  // ============================================================================
+  const filteredEvents = (summary?.events || []).filter((ev) => {
+    const q = refSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      ev.referrerId.toLowerCase().includes(q) ||
+      (ev.referredUserId || '').toLowerCase().includes(q) ||
+      ev.source.toLowerCase().includes(q) ||
+      ev.eventType.toLowerCase().includes(q)
+    );
+  });
+
+  const filteredSubs = subscribers.filter((s) => {
+    const q = subSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      s.email.toLowerCase().includes(q) ||
+      (s.name || '').toLowerCase().includes(q) ||
+      (s.userId || '').toLowerCase().includes(q)
+    );
+  });
+
+  return (
+    <div className="min-h-screen bg-[#06090f] text-white flex flex-col">
+      {/* Top Bar */}
+      <header className="sticky top-0 z-30 bg-[#0d121b] border-b border-white/10 px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onExitToApp}
+            className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-gray-300"
+            title="Return to Trading Terminal"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] font-black uppercase tracking-widest text-red-400">Admin Console</span>
+              <span className="text-xs font-mono text-gray-500">/admintrader</span>
+            </div>
+            <h1 className="text-base font-black text-white">Bynex Operations &amp; Growth</h1>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          {summary?.storage && (
+            <span
+              className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border flex items-center gap-1.5 ${
+                summary.storage.engine === 'mysql'
+                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                  : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+              }`}
+              title={summary.storage.lastError || undefined}
+            >
+              <Database className="w-3.5 h-3.5" />
+              <span>
+                {summary.storage.engine === 'mysql' ? 'Hostinger MySQL Active' : 'Local Server DB Fallback'}
+              </span>
+            </span>
+          )}
+
+          <button
+            type="button"
+            onClick={() => void fetchAllAdminData()}
+            disabled={isLoadingData}
+            className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold flex items-center gap-1.5"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingData ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleLogout()}
+            className="px-3 py-1.5 rounded-xl bg-red-600/15 hover:bg-red-600/25 border border-red-500/30 text-xs font-bold text-red-300 flex items-center gap-1.5"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>{adminUser || 'Sign Out'}</span>
+          </button>
+        </div>
+      </header>
+
+      <div className="max-w-6xl w-full mx-auto p-4 sm:p-6 space-y-6 flex-1">
+        {notice && (
+          <div
+            className={`px-4 py-3 rounded-2xl border text-xs font-semibold flex items-center justify-between gap-2 ${
+              notice.type === 'ok'
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                : 'bg-red-500/10 border-red-500/30 text-red-300'
+            }`}
+          >
+            <span>{notice.text}</span>
+            <button type="button" onClick={() => setNotice(null)} className="text-current opacity-70 hover:opacity-100">
+              ✕
+            </button>
+          </div>
+        )}
+
+        {/* Navigation Tabs */}
+        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          {[
+            { id: 'referrals' as const, label: 'Referrals & Traffic', icon: MousePointerClick },
+            { id: 'withdrawals' as const, label: `Withdrawals (${summary?.pendingWithdrawals ?? 0})`, icon: Wallet },
+            { id: 'emails' as const, label: `Emails & Subscribers (${subscribers.length})`, icon: Mail },
+            { id: 'push' as const, label: 'Push Notifications', icon: Bell },
+            { id: 'partners' as const, label: 'Deriv Partner API', icon: TrendingUp },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider whitespace-nowrap flex items-center gap-2 border transition-all ${
+                  active
+                    ? 'bg-red-600 border-red-500 text-white shadow-lg shadow-red-600/20'
+                    : 'bg-[#111722] border-white/10 text-gray-400 hover:text-white'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* TAB 1: REFERRALS, TRAFFIC, CLICKS, SIGNUPS & EXPORT/IMPORT */}
+        {activeTab === 'referrals' && (
+          <div className="space-y-5">
+            {/* KPI Grid */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+              <div className="bg-[#111722] border border-white/10 rounded-2xl p-4">
+                <p className="text-[10px] font-bold text-gray-400 uppercase flex items-center gap-1.5">
+                  <MousePointerClick className="w-3.5 h-3.5 text-blue-400" /> Clicks / Traffic
+                </p>
+                <p className="text-2xl font-black text-white mt-1 tabular-nums">{summary?.totalClicks ?? 0}</p>
+              </div>
+              <div className="bg-[#111722] border border-white/10 rounded-2xl p-4">
+                <p className="text-[10px] font-bold text-gray-400 uppercase flex items-center gap-1.5">
+                  <UserPlus className="w-3.5 h-3.5 text-emerald-400" /> Signups
+                </p>
+                <p className="text-2xl font-black text-emerald-400 mt-1 tabular-nums">{summary?.totalSignups ?? 0}</p>
+              </div>
+              <div className="bg-[#111722] border border-white/10 rounded-2xl p-4">
+                <p className="text-[10px] font-bold text-gray-400 uppercase">Conv. Rate</p>
+                <p className="text-2xl font-black text-white mt-1 tabular-nums">{summary?.conversionRate ?? 0}%</p>
+              </div>
+              <div className="bg-[#111722] border border-white/10 rounded-2xl p-4">
+                <p className="text-[10px] font-bold text-gray-400 uppercase flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5 text-purple-400" /> Active Links
+                </p>
+                <p className="text-2xl font-black text-white mt-1 tabular-nums">{summary?.totalReferrals ?? 0}</p>
+              </div>
+              <div className="bg-[#111722] border border-white/10 rounded-2xl p-4">
+                <p className="text-[10px] font-bold text-gray-400 uppercase">Trades Tracked</p>
+                <p className="text-2xl font-black text-white mt-1 tabular-nums">{summary?.totalTradesTracked ?? 0}</p>
+              </div>
+              <div className="bg-[#111722] border border-white/10 rounded-2xl p-4">
+                <p className="text-[10px] font-bold text-gray-400 uppercase">Total 2% Earned</p>
+                <p className="text-2xl font-black text-amber-400 mt-1 tabular-nums">
+                  ${(summary?.totalCommissionAccrued ?? 0).toFixed(2)}
+                </p>
+              </div>
+            </div>
+
+            {/* Download & Upload Backup Controls */}
+            <div className="bg-[#111722] border border-white/10 rounded-2xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-sm font-black uppercase text-white flex items-center gap-2">
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+                  Refer &amp; Earn Backup &amp; Restore
+                </h2>
+                <p className="text-xs text-gray-400 mt-1">
+                  Download full referral traffic, clicks, signups, balances, and trade commissions, or upload a CSV/JSON backup to restore into {summary?.storage?.engine === 'mysql' ? 'Hostinger MySQL' : 'Local Storage'}.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadReferrals('csv')}
+                  className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Download CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadReferrals('json')}
+                  className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5 text-blue-400" />
+                  <span>Download JSON</span>
+                </button>
+                <label className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-black uppercase cursor-pointer flex items-center gap-1.5">
+                  {importing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                  <span>{importing ? 'Importing...' : 'Upload CSV/JSON'}</span>
+                  <input
+                    type="file"
+                    accept=".json,.csv,application/json,text/csv"
+                    onChange={handleUploadReferrals}
+                    disabled={importing}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {/* Traffic Sources */}
+            {summary?.trafficBySource && summary.trafficBySource.length > 0 && (
+              <div className="bg-[#111722] border border-white/10 rounded-2xl p-4 space-y-3">
+                <h3 className="text-xs font-black uppercase text-gray-300">Traffic by Source</h3>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {summary.trafficBySource.map((s) => (
+                    <div key={s.source} className="bg-[#090d14] border border-white/5 rounded-xl p-3 flex items-center justify-between">
+                      <div>
+                        <p className="text-xs font-mono font-bold text-white">{s.source}</p>
+                        <p className="text-[10px] text-gray-400">{s.signups} signups</p>
+                      </div>
+                      <span className="text-sm font-black text-emerald-400 tabular-nums">{s.clicks}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Referral Clicks & Signup History Table */}
+            <div className="bg-[#111722] border border-white/10 rounded-2xl overflow-hidden">
+              <div className="p-4 border-b border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <h3 className="text-xs font-black uppercase text-white">Referral Traffic, Clicks &amp; Signups Log</h3>
+                <div className="relative w-full sm:w-72">
+                  <Search className="w-3.5 h-3.5 text-gray-500 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    value={refSearch}
+                    onChange={(e) => setRefSearch(e.target.value)}
+                    placeholder="Filter referrer, client, source..."
+                    className="w-full bg-[#090d14] border border-white/10 rounded-xl pl-8 pr-3 py-1.5 text-xs text-white outline-none focus:border-red-500/60"
+                  />
+                </div>
+              </div>
+
+              {filteredEvents.length === 0 ? (
+                <div className="p-8 text-center text-xs text-gray-400">
+                  No referral traffic or signup events recorded yet.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-[#090d14] text-gray-400 uppercase font-mono text-[10px]">
+                      <tr>
+                        <th className="px-4 py-2.5">Event</th>
+                        <th className="px-4 py-2.5">Referrer ID</th>
+                        <th className="px-4 py-2.5">Referred User</th>
+                        <th className="px-4 py-2.5">Source</th>
+                        <th className="px-4 py-2.5">Landing</th>
+                        <th className="px-4 py-2.5 text-right">Time</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5">
+                      {filteredEvents.slice(0, 100).map((ev) => (
+                        <tr key={ev.id} className="hover:bg-white/[0.02]">
+                          <td className="px-4 py-2.5">
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
+                              ev.eventType === 'signup'
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : 'bg-blue-500/20 text-blue-300'
+                            }`}>
+                              {ev.eventType}
+                            </span>
+                          </td>
+                          <td className="px-4 py-2.5 font-mono text-white">{ev.referrerId}</td>
+                          <td className="px-4 py-2.5 font-mono text-gray-300">{ev.referredUserId || '—'}</td>
+                          <td className="px-4 py-2.5 text-gray-300">{ev.source}</td>
+                          <td className="px-4 py-2.5 font-mono text-[11px] text-gray-400 max-w-[160px] truncate">{ev.landingPath}</td>
+                          <td className="px-4 py-2.5 text-right font-mono text-[11px] text-gray-400">
+                            {format(new Date(ev.timestamp), 'MMM dd, HH:mm')}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* Commission & Balance Ledger */}
+            <div className="bg-[#111722] border border-white/10 rounded-2xl overflow-hidden">
+              <div className="p-4 border-b border-white/10">
+                <h3 className="text-xs font-black uppercase text-white">Refer &amp; Earn Commission History</h3>
+              </div>
+              {(summary?.trades || []).length === 0 ? (
+                <div className="p-8 text-center text-xs text-gray-400">
+                  No commission payouts recorded yet.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-[#090d14] text-gray-400 uppercase font-mono text-[10px]">
+                      <tr>
+                        <th className="px-4 py-2.5">Awarded To</th>
+                        <th className="px-4 py-2.5">Trader</th>
+                        <th className="px-4 py-2.5">Contract ID</th>
+                        <th className="px-4 py-2.5 text-right">Stake</th>
+                        <th className="px-4 py-2.5 text-right">2% Commission</th>
+                        <th className="px-4 py-2.5 text-right">Date</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5">
+                      {summary!.trades.slice(0, 100).map((t) => (
+                        <tr key={`${t.userId}:${t.contractId}`} className="hover:bg-white/[0.02]">
+                          <td className="px-4 py-2.5 font-mono text-emerald-400">{t.awardedTo}</td>
+                          <td className="px-4 py-2.5 font-mono text-white">{t.userId}</td>
+                          <td className="px-4 py-2.5 font-mono text-gray-400">{t.contractId}</td>
+                          <td className="px-4 py-2.5 text-right font-mono tabular-nums">${Number(t.buyPrice || 0).toFixed(2)}</td>
+                          <td className="px-4 py-2.5 text-right font-mono font-bold text-emerald-400 tabular-nums">
+                            +${Number(t.commission || 0).toFixed(4)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono text-[11px] text-gray-400">
+                            {format(new Date(t.timestamp), 'MMM dd, HH:mm')}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: WITHDRAWALS & DIRECT DERIV WALLET PAYOUTS */}
+        {activeTab === 'withdrawals' && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              <div className="bg-[#111722] border border-white/10 rounded-2xl p-4">
+                <p className="text-[10px] font-bold text-gray-400 uppercase">Pending</p>
+                <p className="text-2xl font-black text-amber-400 mt-1 tabular-nums">
+                  {withdrawals.filter((w) => normalizeWdStatus(w.status) === 'pending').length}
+                </p>
+              </div>
+              <div className="bg-[#111722] border border-white/10 rounded-2xl p-4">
+                <p className="text-[10px] font-bold text-gray-400 uppercase">On Hold</p>
+                <p className="text-2xl font-black text-orange-400 mt-1 tabular-nums">
+                  {withdrawals.filter((w) => normalizeWdStatus(w.status) === 'payment_on_hold').length}
+                </p>
+              </div>
+              <div className="bg-[#111722] border border-white/10 rounded-2xl p-4">
+                <p className="text-[10px] font-bold text-gray-400 uppercase">Payment Sent</p>
+                <p className="text-2xl font-black text-blue-400 mt-1 tabular-nums">
+                  {withdrawals.filter((w) => normalizeWdStatus(w.status) === 'payment_sent').length}
+                </p>
+              </div>
+              <div className="bg-[#111722] border border-white/10 rounded-2xl p-4">
+                <p className="text-[10px] font-bold text-gray-400 uppercase">Successful Total</p>
+                <p className="text-2xl font-black text-emerald-400 mt-1 tabular-nums">
+                  ${withdrawals.filter((w) => normalizeWdStatus(w.status) === 'payment_successful').reduce((s, w) => s + w.amount, 0).toFixed(2)}
+                </p>
+              </div>
+              <div className="bg-[#111722] border border-white/10 rounded-2xl p-4">
+                <p className="text-[10px] font-bold text-gray-400 uppercase">Canceled</p>
+                <p className="text-2xl font-black text-red-400 mt-1 tabular-nums">
+                  {withdrawals.filter((w) => normalizeWdStatus(w.status) === 'payment_canceled').length}
+                </p>
+              </div>
+            </div>
+
+            {/* Deriv Payment Agent Token (In-Memory Override / Server .env Info) */}
+            <div className="bg-[#111722] border border-white/10 rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <Wallet className="w-4 h-4 text-emerald-400" />
+                  <h3 className="text-xs font-black uppercase text-white">Deriv Wallet Payout Configuration</h3>
+                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                    paymentAgentConfigured || agentTokenInput.trim()
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : 'bg-amber-500/20 text-amber-300'
+                  }`}>
+                    {paymentAgentConfigured ? '.env Token Configured' : agentTokenInput.trim() ? 'Session Token Loaded' : 'Enter Agent Token or Set .env'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-gray-400">
+                  Send funds directly to a user&apos;s Deriv Wallet via Deriv Payment Agent Transfer API. Optionally override server <code>DERIV_PAYMENT_AGENT_TOKEN</code> in memory for this session.
+                </p>
+              </div>
+              <input
+                type="password"
+                value={agentTokenInput}
+                onChange={(e) => setAgentTokenInput(e.target.value)}
+                placeholder={paymentAgentConfigured ? 'Using server .env token (optional override)' : 'Paste Deriv Payment Agent Token (payment scope)'}
+                className="w-full lg:w-80 bg-[#090d14] border border-white/10 rounded-xl px-3.5 py-2 text-xs text-white font-mono outline-none focus:border-emerald-500/60"
+              />
+            </div>
+
+            {withdrawals.length === 0 ? (
+              <div className="bg-[#111722] border border-white/10 rounded-2xl p-10 text-center text-xs text-gray-400">
+                No referral withdrawal requests yet.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {withdrawals.map((w) => {
+                  const normStatus = normalizeWdStatus(w.status);
+                  const badge = getWdStatusBadge(w.status);
+                  const isFinalized = normStatus === 'payment_successful' || normStatus === 'payment_canceled';
+                  const isEditingThis = editingAction?.id === w.id;
+                  const isWalletOpen = walletDrawer?.id === w.id;
+
+                  return (
+                    <div key={w.id} className="bg-[#111722] border border-white/10 rounded-2xl p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <p className="text-sm font-black font-mono text-white">{w.userId}</p>
+                            <span className="text-[10px] font-mono text-gray-500">#{w.id.slice(0, 10)}</span>
+                          </div>
+                          <p className="text-[11px] text-gray-400">
+                            Requested {format(new Date(w.timestamp), 'MMM dd, yyyy HH:mm')}
+                            {w.updatedAt ? ` • Updated ${format(new Date(w.updatedAt), 'MMM dd, HH:mm')}` : ''}
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <p className="text-lg font-black font-mono text-white tabular-nums">
+                            ${w.amount.toFixed(2)} <span className="text-xs text-gray-400">{w.currency || 'USD'}</span>
+                          </p>
+                          <span className={`inline-block text-[10px] font-black uppercase px-2.5 py-0.5 rounded ${badge.cls}`}>
+                            {badge.label}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="bg-[#090d14] border border-white/5 rounded-xl p-3 text-xs space-y-1.5">
+                        <div className="flex flex-wrap justify-between gap-2">
+                          <span className="text-gray-400 uppercase font-bold">{w.method.replace(/_/g, ' ')}</span>
+                          <span className="font-mono text-white break-all">{w.details}</span>
+                        </div>
+                        {w.walletNickname && (
+                          <p className="text-[11px] font-mono text-emerald-300">
+                            Deriv Wallet Nickname: {w.walletNickname}
+                          </p>
+                        )}
+                        {w.transactionId && (
+                          <p className="text-[11px] font-mono text-blue-300 break-all">
+                            TX / Reference ID: {w.transactionId}
+                          </p>
+                        )}
+                        {(w.statusNote || w.rejectionReason) && (
+                          <p className="text-[11px] text-amber-200/90">
+                            Admin Note: {w.statusNote || w.rejectionReason}
+                          </p>
+                        )}
+                      </div>
+
+                      {!isFinalized && (
+                        <>
+                          {/* Status Buttons + Send to User's Deriv Wallet Button */}
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingAction(null);
+                                setWalletDrawer(
+                                  isWalletOpen
+                                    ? null
+                                    : {
+                                        id: w.id,
+                                        toNickname: w.walletNickname || (w.method === 'deriv_wallet' ? w.details.split(' ')[0] : ''),
+                                        currency: w.currency || 'USD',
+                                        note: '',
+                                      }
+                                );
+                              }}
+                              className="px-3.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-[11px] font-black uppercase flex items-center gap-1.5"
+                            >
+                              <Wallet className="w-3.5 h-3.5" />
+                              <span>{isWalletOpen ? 'Close Wallet Send' : "Send to User's Deriv Wallet"}</span>
+                            </button>
+
+                            {normStatus === 'payment_sent' && w.transactionId && (
+                              <button
+                                type="button"
+                                disabled={walletTransferBusy === `${w.id}:poll`}
+                                onClick={() => void handleCheckWalletTransfer(w.id, w.transactionId)}
+                                className="px-3.5 py-2 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 text-[11px] font-black uppercase flex items-center gap-1.5 disabled:opacity-50"
+                              >
+                                {walletTransferBusy === `${w.id}:poll` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                                <span>Verify Deriv Transfer</span>
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setWalletDrawer(null);
+                                setEditingAction({
+                                  id: w.id,
+                                  targetStatus: 'payment_on_hold',
+                                  note: w.statusNote || '',
+                                  txId: w.transactionId || '',
+                                });
+                              }}
+                              className="px-3 py-2 rounded-xl bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-orange-300 text-[11px] font-black uppercase"
+                            >
+                              Payment On Hold
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setWalletDrawer(null);
+                                setEditingAction({
+                                  id: w.id,
+                                  targetStatus: 'payment_sent',
+                                  note: w.statusNote || '',
+                                  txId: w.transactionId || '',
+                                });
+                              }}
+                              className="px-3 py-2 rounded-xl bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/30 text-blue-300 text-[11px] font-black uppercase"
+                            >
+                              Payment Sent
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setWalletDrawer(null);
+                                setEditingAction({
+                                  id: w.id,
+                                  targetStatus: 'payment_successful',
+                                  note: w.statusNote || '',
+                                  txId: w.transactionId || '',
+                                });
+                              }}
+                              className="px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-[11px] font-black uppercase"
+                            >
+                              Payment Successful
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setWalletDrawer(null);
+                                setEditingAction({
+                                  id: w.id,
+                                  targetStatus: 'payment_canceled',
+                                  note: '',
+                                  txId: '',
+                                });
+                              }}
+                              className="px-3 py-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 text-[11px] font-black uppercase"
+                            >
+                              Cancel &amp; Refund
+                            </button>
+                          </div>
+
+                          {/* Direct Deriv Wallet Payout Drawer */}
+                          {isWalletOpen && walletDrawer && (
+                            <div className="bg-[#090d14] border border-emerald-500/30 rounded-xl p-3.5 space-y-3">
+                              <p className="text-[11px] font-black uppercase text-emerald-300">
+                                Direct Deriv Payment Agent Wallet Transfer (${w.amount.toFixed(2)})
+                              </p>
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                <input
+                                  type="text"
+                                  value={walletDrawer.toNickname}
+                                  onChange={(e) => setWalletDrawer({ ...walletDrawer, toNickname: e.target.value })}
+                                  placeholder="Recipient Deriv Wallet Nickname"
+                                  className="sm:col-span-2 bg-[#111722] border border-white/10 rounded-xl px-3 py-2 text-xs text-white font-mono outline-none focus:border-emerald-500/60"
+                                />
+                                <select
+                                  value={walletDrawer.currency}
+                                  onChange={(e) => setWalletDrawer({ ...walletDrawer, currency: e.target.value })}
+                                  className="bg-[#111722] border border-white/10 rounded-xl px-3 py-2 text-xs text-white outline-none"
+                                >
+                                  {['USD', 'USDC', 'USDT', 'BTC', 'ETH', 'EUR', 'GBP'].map((cur) => (
+                                    <option key={cur} value={cur}>{cur}</option>
+                                  ))}
+                                </select>
+                              </div>
+                              <input
+                                type="text"
+                                value={walletDrawer.note}
+                                onChange={(e) => setWalletDrawer({ ...walletDrawer, note: e.target.value })}
+                                placeholder="Optional payout note visible to user..."
+                                className="w-full bg-[#111722] border border-white/10 rounded-xl px-3 py-2 text-xs text-white outline-none"
+                              />
+                              <div className="flex flex-wrap gap-2">
+                                <button
+                                  type="button"
+                                  disabled={!walletDrawer.toNickname.trim() || Boolean(walletTransferBusy)}
+                                  onClick={() => void handleSendToDerivWallet(w.id, true)}
+                                  className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white disabled:opacity-40 flex items-center gap-1.5"
+                                >
+                                  {walletTransferBusy === `${w.id}:dry` && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                                  <span>Dry Run Check</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!walletDrawer.toNickname.trim() || Boolean(walletTransferBusy)}
+                                  onClick={() => void handleSendToDerivWallet(w.id, false)}
+                                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-black uppercase text-white disabled:opacity-40 flex items-center gap-1.5"
+                                >
+                                  {walletTransferBusy === `${w.id}:live` && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                                  <span>Send {w.amount.toFixed(2)} {walletDrawer.currency} to Wallet</span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Inline Status Note / Transaction Reference Confirmation */}
+                          {isEditingThis && editingAction && (
+                            <div className="bg-[#090d14] border border-white/10 rounded-xl p-3.5 space-y-2.5">
+                              <p className="text-[11px] font-black uppercase text-white">
+                                Update Status → {getWdStatusBadge(editingAction.targetStatus).label}
+                              </p>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <input
+                                  type="text"
+                                  value={editingAction.note}
+                                  onChange={(e) => setEditingAction({ ...editingAction, note: e.target.value })}
+                                  placeholder={
+                                    editingAction.targetStatus === 'payment_canceled'
+                                      ? 'Reason for canceling & refunding balance...'
+                                      : editingAction.targetStatus === 'payment_on_hold'
+                                      ? 'Hold reason (e.g., pending KYC check)...'
+                                      : 'Optional status note for user...'
+                                  }
+                                  className="bg-[#111722] border border-white/10 rounded-xl px-3 py-2 text-xs text-white outline-none"
+                                />
+                                {editingAction.targetStatus !== 'payment_canceled' && editingAction.targetStatus !== 'payment_on_hold' && (
+                                  <input
+                                    type="text"
+                                    value={editingAction.txId}
+                                    onChange={(e) => setEditingAction({ ...editingAction, txId: e.target.value })}
+                                    placeholder="Transaction ID / UTR / Hash (optional)"
+                                    className="bg-[#111722] border border-white/10 rounded-xl px-3 py-2 text-xs text-white font-mono outline-none"
+                                  />
+                                )}
+                              </div>
+                              <div className="flex gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingAction(null)}
+                                  className="px-4 py-2 rounded-xl bg-white/5 text-xs font-bold text-gray-300"
+                                >
+                                  Dismiss
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleWithdrawalDecision(
+                                      w.id,
+                                      editingAction.targetStatus,
+                                      editingAction.note,
+                                      editingAction.txId
+                                    )
+                                  }
+                                  className={`px-4 py-2 rounded-xl text-xs font-black uppercase text-white ${
+                                    editingAction.targetStatus === 'payment_canceled'
+                                      ? 'bg-red-600 hover:bg-red-500'
+                                      : editingAction.targetStatus === 'payment_on_hold'
+                                      ? 'bg-orange-600 hover:bg-orange-500'
+                                      : editingAction.targetStatus === 'payment_sent'
+                                      ? 'bg-blue-600 hover:bg-blue-500'
+                                      : 'bg-emerald-600 hover:bg-emerald-500'
+                                  }`}
+                                >
+                                  {editingAction.targetStatus === 'payment_canceled'
+                                    ? 'Confirm Cancel & Refund'
+                                    : `Confirm ${getWdStatusBadge(editingAction.targetStatus).label}`}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 3: EMAIL SUBSCRIBERS & BROADCASTS */}
+        {activeTab === 'emails' && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {/* Compose Broadcast */}
+            <form onSubmit={handleSendEmailBroadcast} className="bg-[#111722] border border-white/10 rounded-2xl p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-black uppercase text-white flex items-center gap-2">
+                  <Mail className="w-4 h-4 text-red-500" />
+                  Send Email Broadcast
+                </h2>
+                <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                  smtpConfigured
+                    ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                    : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                }`}>
+                  {smtpConfigured ? 'SMTP Ready' : 'SMTP Env Optional'}
+                </span>
+              </div>
+
+              {!smtpConfigured && (
+                <p className="text-[11px] text-amber-200/90 bg-amber-500/10 border border-amber-500/20 rounded-xl p-3">
+                  Add <code>SMTP_HOST</code>, <code>SMTP_PORT</code>, <code>SMTP_USER</code>, and <code>SMTP_PASS</code> in Hostinger <code>.env</code> to send live emails directly, or export subscribers to CSV for your mailer.
+                </p>
+              )}
+
+              <div>
+                <label className="block text-[10px] font-black uppercase text-gray-400 mb-1">Subject</label>
+                <input
+                  type="text"
+                  required
+                  value={emailSubject}
+                  onChange={(e) => setEmailSubject(e.target.value)}
+                  placeholder="Weekly market briefing & platform update"
+                  className="w-full bg-[#090d14] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white outline-none focus:border-red-500/60"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-black uppercase text-gray-400 mb-1">Message Body</label>
+                <textarea
+                  rows={5}
+                  required
+                  value={emailBody}
+                  onChange={(e) => setEmailBody(e.target.value)}
+                  placeholder="Write your compliant opt-in email update..."
+                  className="w-full bg-[#090d14] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white outline-none focus:border-red-500/60"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-black uppercase text-gray-400 mb-1">
+                  Optional Single Test Recipient (leave empty to send to all {subscribers.filter(s => s.consentMarketing).length} opted-in subscribers)
+                </label>
+                <input
+                  type="email"
+                  value={testEmail}
+                  onChange={(e) => setTestEmail(e.target.value)}
+                  placeholder="test@yourdomain.com"
+                  className="w-full bg-[#090d14] border border-white/10 rounded-xl px-3.5 py-2 text-xs text-white outline-none focus:border-red-500/60"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={sendingEmail}
+                className="w-full py-3 bg-red-600 hover:bg-red-500 disabled:opacity-60 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2"
+              >
+                {sendingEmail ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                <span>{sendingEmail ? 'Sending...' : 'Send Email Campaign'}</span>
+              </button>
+
+              {broadcasts.length > 0 && (
+                <div className="pt-3 border-t border-white/10 space-y-2">
+                  <p className="text-[10px] font-black uppercase text-gray-400">Recent Campaigns</p>
+                  {broadcasts.slice(0, 5).map((b) => (
+                    <div key={b.id} className="bg-[#090d14] border border-white/5 rounded-xl p-2.5 text-[11px] flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-bold text-white truncate">{b.subject}</p>
+                        <p className="text-[10px] text-gray-400">
+                          {b.sentCount}/{b.recipientCount} sent • {b.status}
+                        </p>
+                      </div>
+                      <span className="text-[10px] text-gray-500 shrink-0">
+                        {format(new Date(b.createdAt), 'MMM dd')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </form>
+
+            {/* Collected Subscribers Table */}
+            <div className="bg-[#111722] border border-white/10 rounded-2xl overflow-hidden flex flex-col">
+              <div className="p-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-black uppercase text-white">Collected Email Subscribers</h2>
+                <button
+                  type="button"
+                  onClick={handleExportSubscribersCsv}
+                  disabled={subscribers.length === 0}
+                  className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold flex items-center gap-1.5 disabled:opacity-40"
+                >
+                  <Download className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Export CSV</span>
+                </button>
+              </div>
+
+              <div className="p-3 border-b border-white/5">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-gray-500 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    value={subSearch}
+                    onChange={(e) => setSubSearch(e.target.value)}
+                    placeholder="Search email, name, or Deriv ID..."
+                    className="w-full bg-[#090d14] border border-white/10 rounded-xl pl-8 pr-3 py-1.5 text-xs text-white outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex-1 max-h-[460px] overflow-y-auto divide-y divide-white/5">
+                {filteredSubs.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-gray-400">
+                    No subscribers collected yet. The opt-in popup prompts users after browsing the terminal.
+                  </div>
+                ) : (
+                  filteredSubs.map((s) => (
+                    <div key={s.id} className="p-3.5 flex items-center justify-between gap-3 hover:bg-white/[0.02]">
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-white truncate">{s.email}</p>
+                        <p className="text-[10px] text-gray-400 flex items-center gap-2 mt-0.5">
+                          {s.name && <span>{s.name}</span>}
+                          {s.userId && <span className="font-mono text-emerald-400">{s.userId}</span>}
+                          <span>Opted in {format(new Date(s.consentAt), 'MMM dd')}</span>
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span title="Consent verified">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteSubscriber(s.id)}
+                          className="p-1.5 text-gray-500 hover:text-red-400 rounded-lg hover:bg-white/5"
+                          title="Remove subscriber"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: PUSH NOTIFICATIONS */}
+        {activeTab === 'push' && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <form onSubmit={handleSendPush} className="bg-[#111722] border border-white/10 rounded-2xl p-5 space-y-4">
+              <h2 className="text-sm font-black uppercase text-white flex items-center gap-2">
+                <Bell className="w-4 h-4 text-red-500" />
+                Send Push Notification
+              </h2>
+              <p className="text-xs text-gray-400">
+                Broadcasts appear in users&apos; live notification feed and trigger native browser push notifications for users who enabled alerts.
+              </p>
+
+              <div>
+                <label className="block text-[10px] font-black uppercase text-gray-400 mb-1">Notification Title</label>
+                <input
+                  type="text"
+                  required
+                  maxLength={140}
+                  value={pushTitle}
+                  onChange={(e) => setPushTitle(e.target.value)}
+                  placeholder="Volatility Market Alert / Feature Update"
+                  className="w-full bg-[#090d14] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white outline-none focus:border-red-500/60"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-black uppercase text-gray-400 mb-1">Message</label>
+                <textarea
+                  rows={4}
+                  required
+                  maxLength={800}
+                  value={pushBody}
+                  onChange={(e) => setPushBody(e.target.value)}
+                  placeholder="New multi-currency wallets and instant Refer & Earn tracking are now live..."
+                  className="w-full bg-[#090d14] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white outline-none focus:border-red-500/60"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[10px] font-black uppercase text-gray-400 mb-1">Optional Action URL</label>
+                  <input
+                    type="text"
+                    value={pushUrl}
+                    onChange={(e) => setPushUrl(e.target.value)}
+                    placeholder="https://... or /"
+                    className="w-full bg-[#090d14] border border-white/10 rounded-xl px-3.5 py-2 text-xs text-white font-mono outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-black uppercase text-gray-400 mb-1">Target Audience</label>
+                  <select
+                    value={pushSegment}
+                    onChange={(e) => setPushSegment(e.target.value)}
+                    className="w-full bg-[#090d14] border border-white/10 rounded-xl px-3.5 py-2 text-xs text-white outline-none"
+                  >
+                    <option value="all">All Active Users</option>
+                    <option value="real_traders">Real Account Traders</option>
+                    <option value="subscribers">Alert Subscribers</option>
+                  </select>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={sendingPush}
+                className="w-full py-3 bg-red-600 hover:bg-red-500 disabled:opacity-60 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2"
+              >
+                {sendingPush ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                <span>{sendingPush ? 'Publishing...' : 'Publish Push Notification'}</span>
+              </button>
+            </form>
+
+            <div className="bg-[#111722] border border-white/10 rounded-2xl overflow-hidden flex flex-col">
+              <div className="p-4 border-b border-white/10 flex items-center justify-between">
+                <h2 className="text-sm font-black uppercase text-white">Published Notifications ({notifications.length})</h2>
+                <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              </div>
+              <div className="flex-1 max-h-[460px] overflow-y-auto divide-y divide-white/5">
+                {notifications.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-gray-400">
+                    No push notifications published yet.
+                  </div>
+                ) : (
+                  notifications.map((n) => (
+                    <div key={n.id} className="p-4 flex items-start justify-between gap-3 hover:bg-white/[0.02]">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-bold text-white">{n.title}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-white/5 text-[9px] font-mono text-gray-400 uppercase">
+                            {n.targetSegment}
+                          </span>
+                        </div>
+                        <p className="text-xs text-gray-300 leading-relaxed">{n.body}</p>
+                        <p className="text-[10px] text-gray-500 font-mono">
+                          {format(new Date(n.createdAt), 'MMM dd, yyyy HH:mm')} • by {n.sentBy}
+                          {n.url && (
+                            <span className="inline-flex items-center gap-1 ml-2 text-emerald-400">
+                              <ExternalLink className="w-3 h-3" /> {n.url}
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteNotification(n.id)}
+                        className="p-1.5 text-gray-500 hover:text-red-400 rounded-lg hover:bg-white/5 shrink-0"
+                        title="Delete notification"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 5: DERIV PARTNER API */}
+        {activeTab === 'partners' && <PartnerVerificationPanel adminToken={adminToken} />}
+      </div>
+    </div>
+  );
+};
+
+export default AdminTraderPanel;

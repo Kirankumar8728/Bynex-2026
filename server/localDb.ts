@@ -30,24 +30,101 @@ export interface ReferralLinkRecord {
   firstTradedAt: string;
 }
 
+export interface ReferralEventRecord {
+  id: string;
+  eventType: 'click' | 'visit' | 'signup';
+  referrerId: string;
+  referredUserId: string | null;
+  source: string;
+  landingPath: string;
+  userAgentHash: string;
+  timestamp: string;
+}
+
+export type WithdrawalStatus =
+  | 'pending'
+  | 'payment_on_hold'
+  | 'payment_sent'
+  | 'payment_successful'
+  | 'payment_canceled';
+
+export const normalizeWithdrawalStatus = (raw: unknown): WithdrawalStatus => {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'paid' || s === 'payment_successful') return 'payment_successful';
+  if (s === 'rejected' || s === 'payment_canceled' || s === 'payment_cancelled' || s === 'canceled' || s === 'cancelled') {
+    return 'payment_canceled';
+  }
+  if (s === 'payment_on_hold' || s === 'on_hold' || s === 'hold') return 'payment_on_hold';
+  if (s === 'payment_sent' || s === 'sent') return 'payment_sent';
+  return 'pending';
+};
+
 export interface LocalWithdrawalRecord {
   id: string;
   userId: string;
   amount: number;
+  currency?: string;
   method: string;
   details: string;
-  status: 'pending' | 'paid' | 'rejected';
+  walletNickname?: string | null;
+  status: WithdrawalStatus;
   timestamp: number;
   rejectionReason?: string | null;
+  statusNote?: string | null;
+  transactionId?: string | null;
   updatedAt?: string;
 }
 
+export interface EmailSubscriberRecord {
+  id: string;
+  email: string;
+  name: string | null;
+  userId: string | null;
+  consentMarketing: boolean;
+  consentAt: string;
+  source: string;
+  createdAt: string;
+}
+
+export interface PushNotificationRecord {
+  id: string;
+  title: string;
+  body: string;
+  url: string | null;
+  targetSegment: string;
+  sentBy: string;
+  createdAt: string;
+}
+
+export interface EmailBroadcastRecord {
+  id: string;
+  subject: string;
+  body: string;
+  recipientCount: number;
+  sentCount: number;
+  status: 'sent' | 'logged_no_smtp' | 'partial_error';
+  errorSummary: string | null;
+  sentBy: string;
+  createdAt: string;
+}
+
+export interface AdminCredentialRecord {
+  username: string;
+  passwordHash: string;
+  updatedAt: string;
+}
+
 interface DatabaseSchema {
-  version: 1;
+  version: 2;
   balances: Record<string, BalanceRecord>;
   trades: Record<string, TradeReceipt>;
   referrals: Record<string, ReferralLinkRecord>;
+  referralEvents: ReferralEventRecord[];
   withdrawals: LocalWithdrawalRecord[];
+  subscribers: EmailSubscriberRecord[];
+  notifications: PushNotificationRecord[];
+  emailBroadcasts: EmailBroadcastRecord[];
+  adminCredential: AdminCredentialRecord | null;
 }
 
 interface SessionEntry {
@@ -56,7 +133,7 @@ interface SessionEntry {
 }
 
 // ============================================================================
-// Atomic File Persistence Helpers (Zero native dependencies for Hostinger)
+// Atomic File Persistence Helpers (Fallback when MySQL is unavailable)
 // ============================================================================
 
 const ensureDir = (dir: string) => {
@@ -86,11 +163,16 @@ const readJsonSafe = <T>(filePath: string, fallback: T): T => {
 };
 
 const createEmptyDb = (): DatabaseSchema => ({
-  version: 1,
+  version: 2,
   balances: {},
   trades: {},
   referrals: {},
+  referralEvents: [],
   withdrawals: [],
+  subscribers: [],
+  notifications: [],
+  emailBroadcasts: [],
+  adminCredential: null,
 });
 
 const normalizeTimestamp = (value: unknown): number => {
@@ -118,18 +200,27 @@ export class LocalDatabase {
     this.filePath = path.join(dataDir, 'bynex-db.json');
     const loaded = readJsonSafe<Partial<DatabaseSchema>>(this.filePath, createEmptyDb());
     this.data = {
-      version: 1,
+      version: 2,
       balances: loaded.balances && typeof loaded.balances === 'object' ? loaded.balances : {},
       trades: loaded.trades && typeof loaded.trades === 'object' ? loaded.trades : {},
       referrals: loaded.referrals && typeof loaded.referrals === 'object' ? loaded.referrals : {},
+      referralEvents: Array.isArray(loaded.referralEvents) ? loaded.referralEvents : [],
       withdrawals: Array.isArray(loaded.withdrawals)
         ? loaded.withdrawals.map((w) => ({
             ...w,
             amount: Number(w.amount) || 0,
+            currency: w.currency || 'USD',
+            walletNickname: w.walletNickname || null,
+            transactionId: w.transactionId || null,
+            statusNote: w.statusNote || w.rejectionReason || null,
             timestamp: normalizeTimestamp(w.timestamp),
-            status: (w.status === 'paid' || w.status === 'rejected') ? w.status : 'pending',
+            status: normalizeWithdrawalStatus(w.status),
           }))
         : [],
+      subscribers: Array.isArray(loaded.subscribers) ? loaded.subscribers : [],
+      notifications: Array.isArray(loaded.notifications) ? loaded.notifications : [],
+      emailBroadcasts: Array.isArray(loaded.emailBroadcasts) ? loaded.emailBroadcasts : [],
+      adminCredential: loaded.adminCredential && typeof loaded.adminCredential === 'object' ? loaded.adminCredential : null,
     };
   }
 
@@ -168,45 +259,334 @@ export class LocalDatabase {
   getWithdrawals(limit = 50): LocalWithdrawalRecord[] {
     return [...this.data.withdrawals]
       .sort((a, b) => b.timestamp - a.timestamp)
-      .slice(0, Math.max(1, Math.min(200, limit)))
+      .slice(0, Math.max(1, Math.min(500, limit)))
       .map((w) => ({ ...w }));
+  }
+
+  getWithdrawalById(id: string): LocalWithdrawalRecord | null {
+    const found = this.data.withdrawals.find((w) => w.id === id);
+    return found ? { ...found } : null;
+  }
+
+  async trackReferralEvent(input: {
+    eventType: 'click' | 'visit' | 'signup';
+    referrerId: string;
+    referredUserId?: string | null;
+    source?: string;
+    landingPath?: string;
+    userAgentHash?: string;
+    timestamp?: string;
+    id?: string;
+  }): Promise<ReferralEventRecord> {
+    return this.runExclusive(async () => {
+      const nowIso = input.timestamp || new Date().toISOString();
+      const record: ReferralEventRecord = {
+        id: input.id || `evt_${crypto.randomBytes(8).toString('hex')}`,
+        eventType: input.eventType,
+        referrerId: input.referrerId.trim(),
+        referredUserId: input.referredUserId ? input.referredUserId.trim() : null,
+        source: (input.source || 'direct').trim().slice(0, 64),
+        landingPath: (input.landingPath || '/').trim().slice(0, 255),
+        userAgentHash: (input.userAgentHash || '').trim().slice(0, 64),
+        timestamp: nowIso,
+      };
+
+      // Deduplicate explicit signup link for same referrer + referred user
+      if (record.eventType === 'signup' && record.referredUserId) {
+        const refKey = `${record.referrerId}:${record.referredUserId}`;
+        if (!this.data.referrals[refKey] && record.referrerId !== record.referredUserId) {
+          this.data.referrals[refKey] = {
+            referrerId: record.referrerId,
+            referredUserId: record.referredUserId,
+            firstTradedAt: nowIso,
+          };
+          const refBal = this.ensureBalanceRecord(record.referrerId);
+          refBal.referralsCount += 1;
+          refBal.updatedAt = nowIso;
+        }
+        const exists = this.data.referralEvents.some(
+          (e) =>
+            e.eventType === 'signup' &&
+            e.referrerId === record.referrerId &&
+            e.referredUserId === record.referredUserId
+        );
+        if (exists) {
+          return record;
+        }
+      }
+
+      this.data.referralEvents.unshift(record);
+      if (this.data.referralEvents.length > 5000) {
+        this.data.referralEvents = this.data.referralEvents.slice(0, 5000);
+      }
+      await this.persist();
+      return { ...record };
+    });
+  }
+
+  getUserReferralDashboard(userId: string) {
+    const cleanId = userId.trim();
+    const bal = this.getBalance(cleanId);
+    const events = this.data.referralEvents.filter((e) => e.referrerId === cleanId);
+    const clicks = events.filter((e) => e.eventType === 'click').length;
+    const visits = events.filter((e) => e.eventType === 'visit').length;
+    const eventSignups = events.filter((e) => e.eventType === 'signup').length;
+    const referrals = Object.values(this.data.referrals).filter((r) => r.referrerId === cleanId);
+    const signups = Math.max(eventSignups, referrals.length);
+    const trades = Object.values(this.data.trades).filter((t) => t.referrerId === cleanId || t.awardedTo === cleanId);
+    const totalCommissionEarned = trades.reduce((sum, t) => sum + (Number(t.commission) || 0), 0);
+
+    const sourceMap: Record<string, { source: string; clicks: number; signups: number }> = {};
+    for (const ev of events) {
+      const src = ev.source || 'direct';
+      if (!sourceMap[src]) sourceMap[src] = { source: src, clicks: 0, signups: 0 };
+      if (ev.eventType === 'click' || ev.eventType === 'visit') sourceMap[src].clicks += 1;
+      if (ev.eventType === 'signup') sourceMap[src].signups += 1;
+    }
+
+    const history = [
+      ...events.map((e) => ({
+        id: e.id,
+        kind: e.eventType as 'click' | 'visit' | 'signup' | 'commission',
+        referrerId: e.referrerId,
+        referredUserId: e.referredUserId,
+        source: e.source,
+        amount: 0,
+        contractId: null as string | null,
+        timestamp: e.timestamp,
+      })),
+      ...trades.map((t) => ({
+        id: `tr_${t.userId}_${t.contractId}`,
+        kind: 'commission' as const,
+        referrerId: t.referrerId || t.awardedTo,
+        referredUserId: t.userId,
+        source: 'trade',
+        amount: Number(t.commission) || 0,
+        contractId: t.contractId,
+        timestamp: t.timestamp,
+      })),
+    ]
+      .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
+      .slice(0, 150);
+
+    const totalTraffic = clicks + visits;
+    return {
+      userId: cleanId,
+      balance: bal.balance,
+      totalReferrals: Math.max(bal.referralsCount, referrals.length),
+      clicks: totalTraffic,
+      visits,
+      signups,
+      conversionRate: totalTraffic > 0 ? Number(((signups / totalTraffic) * 100).toFixed(2)) : 0,
+      totalCommissionEarned: Number(totalCommissionEarned.toFixed(6)),
+      trafficBySource: Object.values(sourceMap).sort((a, b) => b.clicks - a.clicks),
+      referrals: referrals.sort((a, b) => Date.parse(b.firstTradedAt) - Date.parse(a.firstTradedAt)),
+      history,
+    };
   }
 
   getSummary() {
     const balanceEntries = Object.entries(this.data.balances);
     const referredUsers = Object.values(this.data.referrals);
+    const tradeValues = Object.values(this.data.trades);
     const uniqueClientIds = Array.from(
       new Set([
         ...referredUsers.map((r) => r.referredUserId),
-        ...Object.values(this.data.trades).map((t) => t.userId),
+        ...tradeValues.map((t) => t.userId),
       ])
-    ).slice(0, 100);
+    ).slice(0, 200);
 
-    const totalCommissionPaid = Object.values(this.data.trades).reduce(
+    const totalCommissionPaid = tradeValues.reduce(
       (sum, t) => sum + (Number(t.commission) || 0),
       0
     );
 
-    const pendingWithdrawals = this.data.withdrawals.filter((w) => w.status === 'pending').length;
+    const pendingWithdrawals = this.data.withdrawals.filter(
+      (w) => w.status === 'pending' || w.status === 'payment_on_hold' || w.status === 'payment_sent'
+    ).length;
+    const clicks = this.data.referralEvents.filter((e) => e.eventType === 'click').length;
+    const visits = this.data.referralEvents.filter((e) => e.eventType === 'visit').length;
+    const eventSignups = this.data.referralEvents.filter((e) => e.eventType === 'signup').length;
+    const totalClicks = clicks + visits;
+    const totalSignups = Math.max(eventSignups, referredUsers.length);
+
+    const sourceMap: Record<string, { source: string; clicks: number; signups: number }> = {};
+    for (const ev of this.data.referralEvents) {
+      const src = ev.source || 'direct';
+      if (!sourceMap[src]) sourceMap[src] = { source: src, clicks: 0, signups: 0 };
+      if (ev.eventType === 'click' || ev.eventType === 'visit') sourceMap[src].clicks += 1;
+      if (ev.eventType === 'signup') sourceMap[src].signups += 1;
+    }
 
     return {
       totalUsers: balanceEntries.length,
       totalReferrals: referredUsers.length,
-      totalTradesTracked: Object.keys(this.data.trades).length,
+      totalClicks,
+      totalVisits: visits,
+      totalSignups,
+      conversionRate: totalClicks > 0 ? Number(((totalSignups / totalClicks) * 100).toFixed(2)) : 0,
+      totalTradesTracked: tradeValues.length,
       totalCommissionAccrued: Number(totalCommissionPaid.toFixed(6)),
       pendingWithdrawals,
       clientIds: uniqueClientIds,
+      trafficBySource: Object.values(sourceMap).sort((a, b) => b.clicks - a.clicks),
       referrals: referredUsers
         .sort((a, b) => Date.parse(b.firstTradedAt) - Date.parse(a.firstTradedAt))
-        .slice(0, 100),
+        .slice(0, 200),
+      events: [...this.data.referralEvents]
+        .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
+        .slice(0, 250),
+      trades: [...tradeValues]
+        .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
+        .slice(0, 200),
+      balances: balanceEntries.map(([userId, rec]) => ({ userId, ...rec })),
     };
+  }
+
+  exportReferralData(scopeUserId?: string) {
+    if (scopeUserId) {
+      const uid = scopeUserId.trim();
+      const bal = this.data.balances[uid] ? [{ userId: uid, ...this.data.balances[uid] }] : [];
+      const referrals = Object.values(this.data.referrals).filter(
+        (r) => r.referrerId === uid || r.referredUserId === uid
+      );
+      const trades = Object.values(this.data.trades).filter(
+        (t) => t.referrerId === uid || t.awardedTo === uid || t.userId === uid
+      );
+      const events = this.data.referralEvents.filter(
+        (e) => e.referrerId === uid || e.referredUserId === uid
+      );
+      const withdrawals = this.data.withdrawals.filter((w) => w.userId === uid);
+      return { balances: bal, referrals, trades, events, withdrawals };
+    }
+
+    return {
+      balances: Object.entries(this.data.balances).map(([userId, rec]) => ({ userId, ...rec })),
+      referrals: Object.values(this.data.referrals),
+      trades: Object.values(this.data.trades),
+      events: [...this.data.referralEvents],
+      withdrawals: [...this.data.withdrawals],
+    };
+  }
+
+  async importReferralData(
+    payload: {
+      balances?: Array<{ userId: string; balance: number; referralsCount: number; updatedAt?: string }>;
+      referrals?: ReferralLinkRecord[];
+      trades?: TradeReceipt[];
+      events?: ReferralEventRecord[];
+    },
+    options?: { allowBalanceMutation?: boolean; scopeUserId?: string }
+  ) {
+    return this.runExclusive(async () => {
+      const allowBalances = Boolean(options?.allowBalanceMutation);
+      const scopeId = options?.scopeUserId?.trim() || null;
+      let balancesImported = 0;
+      let referralsImported = 0;
+      let tradesImported = 0;
+      let eventsImported = 0;
+
+      if (allowBalances && Array.isArray(payload.balances)) {
+        for (const b of payload.balances) {
+          const uid = String(b.userId || '').trim();
+          if (!uid) continue;
+          const amount = Number(b.balance);
+          const count = Number(b.referralsCount);
+          if (!Number.isFinite(amount) || amount < 0) continue;
+          this.data.balances[uid] = {
+            balance: Number(amount.toFixed(8)),
+            referralsCount: Number.isFinite(count) && count >= 0 ? Math.floor(count) : 0,
+            updatedAt: b.updatedAt || new Date().toISOString(),
+          };
+          balancesImported++;
+        }
+      }
+
+      if (Array.isArray(payload.referrals)) {
+        for (const r of payload.referrals) {
+          const referrerId = String(r.referrerId || '').trim();
+          const referredUserId = String(r.referredUserId || '').trim();
+          if (!referrerId || !referredUserId || referrerId === referredUserId) continue;
+          if (scopeId && referrerId !== scopeId) continue;
+          const refKey = `${referrerId}:${referredUserId}`;
+          if (!this.data.referrals[refKey]) {
+            this.data.referrals[refKey] = {
+              referrerId,
+              referredUserId,
+              firstTradedAt: r.firstTradedAt || new Date().toISOString(),
+            };
+            const bal = this.ensureBalanceRecord(referrerId);
+            bal.referralsCount = Math.max(
+              bal.referralsCount,
+              Object.values(this.data.referrals).filter((item) => item.referrerId === referrerId).length
+            );
+            referralsImported++;
+          }
+        }
+      }
+
+      if (allowBalances && Array.isArray(payload.trades)) {
+        for (const t of payload.trades) {
+          const userId = String(t.userId || '').trim();
+          const contractId = String(t.contractId || '').trim();
+          if (!userId || !contractId) continue;
+          const tradeKey = `${userId}:${contractId}`;
+          if (!this.data.trades[tradeKey]) {
+            this.data.trades[tradeKey] = {
+              userId,
+              contractId,
+              buyPrice: Number(t.buyPrice || 0),
+              profit: Number(t.profit || 0),
+              commission: Number(t.commission || 0),
+              referrerId: t.referrerId ? String(t.referrerId).trim() : null,
+              awardedTo: String(t.awardedTo || t.referrerId || userId).trim(),
+              timestamp: t.timestamp || new Date().toISOString(),
+            };
+            tradesImported++;
+          }
+        }
+      }
+
+      if (Array.isArray(payload.events)) {
+        const existingIds = new Set(this.data.referralEvents.map((e) => e.id));
+        for (const ev of payload.events) {
+          const referrerId = String(ev.referrerId || '').trim();
+          if (!referrerId) continue;
+          if (scopeId && referrerId !== scopeId) continue;
+          const eventType = ev.eventType === 'signup' || ev.eventType === 'visit' ? ev.eventType : 'click';
+          const id = String(ev.id || '').trim() || `evt_${crypto.randomBytes(8).toString('hex')}`;
+          if (existingIds.has(id)) continue;
+          existingIds.add(id);
+          this.data.referralEvents.push({
+            id,
+            eventType,
+            referrerId,
+            referredUserId: ev.referredUserId ? String(ev.referredUserId).trim() : null,
+            source: String(ev.source || 'import').trim().slice(0, 64),
+            landingPath: String(ev.landingPath || '/').trim().slice(0, 255),
+            userAgentHash: String(ev.userAgentHash || '').trim().slice(0, 64),
+            timestamp: ev.timestamp || new Date().toISOString(),
+          });
+          eventsImported++;
+        }
+        this.data.referralEvents.sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
+        if (this.data.referralEvents.length > 5000) {
+          this.data.referralEvents = this.data.referralEvents.slice(0, 5000);
+        }
+      }
+
+      await this.persist();
+      return { balancesImported, referralsImported, tradesImported, eventsImported };
+    });
   }
 
   async createWithdrawal(input: {
     userId: string;
     amount: number;
+    currency?: string;
     method: string;
     details: string;
+    walletNickname?: string | null;
   }): Promise<LocalWithdrawalRecord> {
     return this.runExclusive(async () => {
       const userId = input.userId.trim();
@@ -230,11 +610,15 @@ export class LocalDatabase {
         id: `wd_${crypto.randomBytes(8).toString('hex')}`,
         userId,
         amount,
+        currency: (input.currency || 'USD').trim().toUpperCase().slice(0, 16),
         method: input.method.trim(),
         details: input.details.trim(),
+        walletNickname: input.walletNickname ? input.walletNickname.trim().slice(0, 128) : null,
         status: 'pending',
         timestamp: Date.now(),
         rejectionReason: null,
+        statusNote: null,
+        transactionId: null,
         updatedAt: new Date().toISOString(),
       };
 
@@ -246,8 +630,9 @@ export class LocalDatabase {
 
   async updateWithdrawalStatus(
     id: string,
-    status: 'paid' | 'rejected',
-    rejectionReason?: string
+    nextStatusRaw: WithdrawalStatus | 'paid' | 'rejected',
+    statusNote?: string,
+    transactionId?: string | null
   ): Promise<LocalWithdrawalRecord> {
     return this.runExclusive(async () => {
       const target = this.data.withdrawals.find((w) => w.id === id);
@@ -256,17 +641,31 @@ export class LocalDatabase {
         err.statusCode = 404;
         throw err;
       }
-      if (target.status !== 'pending') {
-        const err = new Error('Withdrawal already processed') as Error & { statusCode?: number };
+
+      const currentStatus = normalizeWithdrawalStatus(target.status);
+      const nextStatus = normalizeWithdrawalStatus(nextStatusRaw);
+
+      if (currentStatus === 'payment_successful' || currentStatus === 'payment_canceled') {
+        const err = new Error('Withdrawal already finalized') as Error & { statusCode?: number };
         err.statusCode = 409;
         throw err;
       }
 
-      target.status = status;
-      target.rejectionReason = status === 'rejected' ? (rejectionReason?.trim() || null) : null;
+      const cleanNote = statusNote?.trim() || null;
+      const cleanTx = transactionId?.trim() || target.transactionId || null;
+
+      target.status = nextStatus;
+      target.statusNote = cleanNote ?? target.statusNote ?? null;
+      target.transactionId = cleanTx;
+      target.rejectionReason =
+        nextStatus === 'payment_canceled'
+          ? (cleanNote || 'Payment canceled by administrator')
+          : nextStatus === 'payment_on_hold'
+          ? (cleanNote || target.rejectionReason || null)
+          : null;
       target.updatedAt = new Date().toISOString();
 
-      if (status === 'rejected') {
+      if (nextStatus === 'payment_canceled') {
         const bal = this.ensureBalanceRecord(target.userId);
         bal.balance = Number((bal.balance + target.amount).toFixed(8));
         bal.updatedAt = new Date().toISOString();
@@ -334,6 +733,149 @@ export class LocalDatabase {
 
       await this.persist();
       return { commission, awardedTo: commissionTargetId };
+    });
+  }
+
+  // Email Subscribers
+  async upsertSubscriber(input: {
+    email: string;
+    name?: string | null;
+    userId?: string | null;
+    consentMarketing: boolean;
+    source: string;
+  }): Promise<EmailSubscriberRecord> {
+    return this.runExclusive(async () => {
+      const normalizedEmail = input.email.trim().toLowerCase();
+      const nowIso = new Date().toISOString();
+      const existing = this.data.subscribers.find((s) => s.email === normalizedEmail);
+      if (existing) {
+        existing.name = input.name?.trim() || existing.name;
+        existing.userId = input.userId?.trim() || existing.userId;
+        existing.consentMarketing = Boolean(input.consentMarketing);
+        existing.consentAt = nowIso;
+        existing.source = input.source || existing.source;
+        await this.persist();
+        return { ...existing };
+      }
+
+      const record: EmailSubscriberRecord = {
+        id: `sub_${crypto.randomBytes(8).toString('hex')}`,
+        email: normalizedEmail,
+        name: input.name?.trim() || null,
+        userId: input.userId?.trim() || null,
+        consentMarketing: Boolean(input.consentMarketing),
+        consentAt: nowIso,
+        source: input.source || 'popup',
+        createdAt: nowIso,
+      };
+      this.data.subscribers.unshift(record);
+      await this.persist();
+      return { ...record };
+    });
+  }
+
+  getSubscribers(limit = 500): EmailSubscriberRecord[] {
+    return [...this.data.subscribers]
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .slice(0, Math.max(1, Math.min(2000, limit)))
+      .map((s) => ({ ...s }));
+  }
+
+  async deleteSubscriber(id: string): Promise<boolean> {
+    return this.runExclusive(async () => {
+      const prevLen = this.data.subscribers.length;
+      this.data.subscribers = this.data.subscribers.filter((s) => s.id !== id);
+      if (this.data.subscribers.length !== prevLen) {
+        await this.persist();
+        return true;
+      }
+      return false;
+    });
+  }
+
+  // Push Notifications
+  async createNotification(input: {
+    title: string;
+    body: string;
+    url?: string | null;
+    targetSegment?: string;
+    sentBy: string;
+  }): Promise<PushNotificationRecord> {
+    return this.runExclusive(async () => {
+      const record: PushNotificationRecord = {
+        id: `ntf_${crypto.randomBytes(8).toString('hex')}`,
+        title: input.title.trim(),
+        body: input.body.trim(),
+        url: input.url?.trim() || null,
+        targetSegment: (input.targetSegment || 'all').trim(),
+        sentBy: input.sentBy.trim(),
+        createdAt: new Date().toISOString(),
+      };
+      this.data.notifications.unshift(record);
+      if (this.data.notifications.length > 200) {
+        this.data.notifications = this.data.notifications.slice(0, 200);
+      }
+      await this.persist();
+      return { ...record };
+    });
+  }
+
+  getNotifications(limit = 30): PushNotificationRecord[] {
+    return [...this.data.notifications]
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .slice(0, Math.max(1, Math.min(100, limit)))
+      .map((n) => ({ ...n }));
+  }
+
+  async deleteNotification(id: string): Promise<boolean> {
+    return this.runExclusive(async () => {
+      const prevLen = this.data.notifications.length;
+      this.data.notifications = this.data.notifications.filter((n) => n.id !== id);
+      if (this.data.notifications.length !== prevLen) {
+        await this.persist();
+        return true;
+      }
+      return false;
+    });
+  }
+
+  // Email Broadcast logs
+  async recordEmailBroadcast(input: Omit<EmailBroadcastRecord, 'id' | 'createdAt'>): Promise<EmailBroadcastRecord> {
+    return this.runExclusive(async () => {
+      const record: EmailBroadcastRecord = {
+        id: `eml_${crypto.randomBytes(8).toString('hex')}`,
+        ...input,
+        createdAt: new Date().toISOString(),
+      };
+      this.data.emailBroadcasts.unshift(record);
+      if (this.data.emailBroadcasts.length > 100) {
+        this.data.emailBroadcasts = this.data.emailBroadcasts.slice(0, 100);
+      }
+      await this.persist();
+      return { ...record };
+    });
+  }
+
+  getEmailBroadcasts(limit = 30): EmailBroadcastRecord[] {
+    return [...this.data.emailBroadcasts]
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .slice(0, Math.max(1, Math.min(100, limit)))
+      .map((e) => ({ ...e }));
+  }
+
+  // Admin credential fallback (only used if ADMIN_USERNAME/ADMIN_PASSWORD env vars are unset)
+  getAdminCredential(): AdminCredentialRecord | null {
+    return this.data.adminCredential ? { ...this.data.adminCredential } : null;
+  }
+
+  async setAdminCredential(username: string, passwordHash: string): Promise<void> {
+    await this.runExclusive(async () => {
+      this.data.adminCredential = {
+        username: username.trim(),
+        passwordHash,
+        updatedAt: new Date().toISOString(),
+      };
+      await this.persist();
     });
   }
 }

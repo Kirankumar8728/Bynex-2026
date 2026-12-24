@@ -77,6 +77,10 @@ const useProvideDeriv = () => {
   const [openPositions, setOpenPositions] = useState<Record<number, any>>({});
   const [proposalTrigger, setProposalTrigger] = useState(0);
   const [accountStatus, setAccountStatus] = useState<any>(null);
+  const [isAccountStatusLoading, setIsAccountStatusLoading] = useState(false);
+  const [availableCurrencies, setAvailableCurrencies] = useState<string[]>([
+    'USD', 'EUR', 'GBP', 'AUD', 'BTC', 'ETH', 'LTC', 'eUSDT', 'tUSDT', 'USDC', 'XRP'
+  ]);
   const [sellErrors, setSellErrors] = useState<Record<number, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -293,8 +297,9 @@ const useProvideDeriv = () => {
         }
       }, 30000);
 
-      // Fetch markets immediately with a req_id
+      // Fetch markets & supported currencies immediately with req_id
       socket.send(JSON.stringify({ active_symbols: 'brief', req_id: 1 }));
+      socket.send(JSON.stringify({ payout_currencies: 1, req_id: nextReqId() }));
 
       // Restore active proposals hosted on this specific WebSocket
       Object.entries(lastProposalParams.current).forEach(([type, params]) => {
@@ -339,6 +344,11 @@ const useProvideDeriv = () => {
           submarket: m.submarket,
           submarket_display_name: m.submarket_display_name
         })));
+      } else if (data.msg_type === 'payout_currencies' && Array.isArray(data.payout_currencies)) {
+        const normalized = Array.from(new Set<string>(
+          data.payout_currencies.map((c: unknown) => String(c).trim()).filter(Boolean)
+        ));
+        if (normalized.length > 0) setAvailableCurrencies(normalized);
       } else if (data.msg_type === 'tick') {
         if (data.subscription?.id) {
           tickSubscriptionId.current = data.subscription.id;
@@ -462,6 +472,8 @@ const useProvideDeriv = () => {
         // Initial setup for authenticated connection as per new docs flow
         socket.send(JSON.stringify({ balance: 1, subscribe: 1, req_id: nextReqId() }));
         socket.send(JSON.stringify({ transaction: 1, subscribe: 1, req_id: nextReqId() }));
+        setIsAccountStatusLoading(true);
+        socket.send(JSON.stringify({ get_account_status: 1, req_id: nextReqId() }));
         requestProfitTable({ force: true, showLoading: false });
         requestStatement(50, true);
         socket.send(JSON.stringify({ proposal_open_contract: 1, subscribe: 1, req_id: nextReqId() }));
@@ -578,6 +590,10 @@ const useProvideDeriv = () => {
             });
           }
 
+          if (data.msg_type === 'get_account_status' || data.echo_req?.get_account_status) {
+            setIsAccountStatusLoading(false);
+          }
+
           setError(data.error.message || 'Error executing request');
           if (data.msg_type === 'buy') setIsTrading(false);
           if (data.msg_type === 'sell' || data.echo_req?.sell) {
@@ -636,6 +652,7 @@ const useProvideDeriv = () => {
             scheduleProfitTableRefresh(1500);
             break;
           case 'get_account_status':
+            setIsAccountStatusLoading(false);
             setAccountStatus(data.get_account_status);
             break;
           case 'buy':
@@ -1040,7 +1057,6 @@ const useProvideDeriv = () => {
 
         if (activeAccount) {
           const storedEmail = localStorage.getItem('deriv_user_email') || '';
-          const kycConfirmed = localStorage.getItem(`deriv_kyc_confirmed_${activeAccount.loginid}`) === 'true';
           setAccount({
             loginid: String(activeAccount.loginid),
             balance: Number(activeAccount.balance),
@@ -1048,7 +1064,7 @@ const useProvideDeriv = () => {
             email: storedEmail || String(activeAccount.email),
             is_virtual: Boolean(activeAccount.is_virtual),
           });
-          setAccountStatus(kycConfirmed ? { authentication: { identity: { status: 'verified' }, document: { status: 'verified' } } } : null);
+          setAccountStatus(null);
           connectAuth(accessToken, activeAccountId!);
         }
       } catch (err: unknown) {
@@ -1238,8 +1254,8 @@ const useProvideDeriv = () => {
           email: storedEmail || targetAcc.email,
         });
       }
-      const kycConfirmed = localStorage.getItem(`deriv_kyc_confirmed_${loginid}`) === 'true';
-      setAccountStatus(kycConfirmed ? { authentication: { identity: { status: 'verified' }, document: { status: 'verified' } } } : null);
+      setAccountStatus(null);
+      setIsAccountStatusLoading(true);
       setHistory([]);
       setStatementTransactions([]);
       setOpenPositions({});
@@ -1505,17 +1521,40 @@ const useProvideDeriv = () => {
     return updatedAccounts;
   }, [syncStoredAccounts]);
 
-  const markKycConfirmed = useCallback((confirmed: boolean = true) => {
-    if (!account?.loginid) return;
-    if (confirmed) {
-      localStorage.setItem(`deriv_kyc_confirmed_${account.loginid}`, 'true');
-      setAccountStatus({ authentication: { identity: { status: 'verified' }, document: { status: 'verified' } } });
-      setSuccess('KYC verification status updated.');
-    } else {
-      localStorage.removeItem(`deriv_kyc_confirmed_${account.loginid}`);
-      setAccountStatus(null);
+  const refreshAccountStatus = useCallback(() => {
+    if (authWs.current?.readyState !== WebSocket.OPEN) {
+      return false;
     }
-  }, [account?.loginid]);
+    setIsAccountStatusLoading(true);
+    authWs.current.send(JSON.stringify({ get_account_status: 1, req_id: nextReqId() }));
+    return true;
+  }, [nextReqId]);
+
+  const kycState = React.useMemo<'verified' | 'pending' | 'rejected' | 'unverified' | 'demo' | 'loading'>(() => {
+    if (!account) return 'unverified';
+    if (account.is_virtual) return 'demo';
+    if (isAccountStatusLoading && !accountStatus) return 'loading';
+    if (!accountStatus) return 'unverified';
+
+    const identityStatus = String(accountStatus?.authentication?.identity?.status || 'none').toLowerCase();
+    const docStatus = String(accountStatus?.authentication?.document?.status || 'none').toLowerCase();
+    const needsVerification =
+      accountStatus?.authentication?.needs_verification === 1 ||
+      accountStatus?.prompt_client_to_authenticate === 1;
+    const statusFlags: string[] = Array.isArray(accountStatus?.status)
+      ? accountStatus.status.map((s: unknown) => String(s).toLowerCase())
+      : [];
+
+    if (identityStatus === 'rejected' || docStatus === 'rejected') return 'rejected';
+    if (identityStatus === 'verified' && (!needsVerification || docStatus === 'verified' || docStatus === 'none')) {
+      return 'verified';
+    }
+    if (statusFlags.includes('authenticated') && !needsVerification && identityStatus !== 'pending' && identityStatus !== 'none') {
+      return 'verified';
+    }
+    if (identityStatus === 'pending' || docStatus === 'pending') return 'pending';
+    return 'unverified';
+  }, [account, accountStatus, isAccountStatusLoading]);
 
   const createNewRealAccount = useCallback(async (currency: string = 'USD') => {
     const token = getInMemoryToken().accessToken;
@@ -1553,6 +1592,25 @@ const useProvideDeriv = () => {
     }
     return res;
   }, [connectAuth, syncStoredAccounts]);
+
+  const addDerivWallet = useCallback(async (currency: string) => {
+    const token = getInMemoryToken().accessToken;
+    if (!token) {
+      throw new Error('Sign in with your Deriv account first.');
+    }
+    const cleanCurrency = currency.trim();
+    if (!cleanCurrency) {
+      throw new Error('Select a wallet currency.');
+    }
+    const res = await createRealAccountRest(token, {
+      currency: cleanCurrency,
+      account_type: 'real',
+      group: 'row',
+    });
+    await refreshAccounts();
+    await fetchWallets(cleanCurrency).catch(() => []);
+    return res;
+  }, [fetchWallets, refreshAccounts]);
 
   const authorizePaymentScope = useCallback(async () => {
     try {
@@ -1776,6 +1834,9 @@ const useProvideDeriv = () => {
     history,
     openPositions,
     accountStatus,
+    isAccountStatusLoading,
+    kycState,
+    availableCurrencies,
     sellErrors,
     error,
     success,
@@ -1806,7 +1867,8 @@ const useProvideDeriv = () => {
     executePaymentAgentWithdraw,
     clearTransferStatus,
     refreshAccounts,
-    markKycConfirmed,
+    refreshAccountStatus,
+    addDerivWallet,
     send, 
     login, 
     signup,

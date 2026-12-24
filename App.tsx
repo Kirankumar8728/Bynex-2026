@@ -23,8 +23,10 @@ import AIBottomSheet from './components/AIBottomSheet';
 import FloatingTradeButton from './components/FloatingTradeButton';
 import { P2PView } from './components/P2PView';
 import { CashierHub } from './components/CashierHub';
-import { PartnerVerificationPanel } from './components/PartnerVerificationPanel';
 import { AnimatedNumber } from './components/AnimatedNumber';
+import { AdminTraderPanel } from './components/AdminTraderPanel';
+import { EmailOptInModal } from './components/EmailOptInModal';
+import { NotificationCenter } from './components/NotificationCenter';
 
 const TradingChart = lazy(() => import('./components/TradingChart'));
 import { 
@@ -64,7 +66,10 @@ import {
   Search,
   Zap,
   ChevronRight,
-  Activity
+  Activity,
+  Mail,
+  MousePointerClick,
+  UserPlus
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -73,8 +78,42 @@ import ErrorBoundary from './components/ErrorBoundary';
 
 const TIMEFRAMES: Timeframe[] = ['1t', '1m', '2m', '3m', '5m', '10m', '15m', '30m', '2h', '4h', '8h', '24h'];
 
+interface UserReferralDashboardData {
+  userId: string;
+  balance: number;
+  totalReferrals: number;
+  clicks: number;
+  visits: number;
+  signups: number;
+  conversionRate: number;
+  totalCommissionEarned: number;
+  trafficBySource: Array<{ source: string; clicks: number; signups: number }>;
+  referrals: Array<{ referrerId: string; referredUserId: string; firstTradedAt: string }>;
+  history: Array<{
+    id: string;
+    kind: 'click' | 'visit' | 'signup' | 'commission';
+    referrerId: string;
+    referredUserId: string | null;
+    source: string;
+    amount: number;
+    contractId: string | null;
+    timestamp: string;
+  }>;
+}
+
 const App: React.FC = () => {
+  const [isAdminRoute, setIsAdminRoute] = useState(() =>
+    typeof window !== 'undefined' && window.location.pathname.toLowerCase().startsWith('/admintrader')
+  );
   const [currentView, setCurrentView] = useState<AppView>(AppView.TRADE);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setIsAdminRoute(window.location.pathname.toLowerCase().startsWith('/admintrader'));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   // Responsive layout state & hook integrations
   const { isMobile } = useMobileLayout();
@@ -182,9 +221,24 @@ const App: React.FC = () => {
   useEffect(() => {
     const urlParams = new URLSearchParams(window.location.search);
     const referralCode = urlParams.get('startapp') || urlParams.get('ref') || urlParams.get('referrer') || urlParams.get('affiliate');
+    const utmSource = urlParams.get('utm_source') || urlParams.get('source') || (referralCode ? 'referral_link' : 'direct');
     if (referralCode) {
       localStorage.setItem('referral_code', referralCode);
       localStorage.setItem('desi_ref', referralCode);
+      const sessionKey = `ref_click_logged_${referralCode}`;
+      if (!sessionStorage.getItem(sessionKey)) {
+        sessionStorage.setItem(sessionKey, '1');
+        fetch('/api/referrals/track', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            eventType: 'click',
+            referrerId: referralCode,
+            source: utmSource,
+            landingPath: window.location.pathname,
+          }),
+        }).catch(() => {});
+      }
     }
   }, []);
 
@@ -231,7 +285,7 @@ const App: React.FC = () => {
   const [referralBalance, setReferralBalance] = useState(0);
   const [totalReferrals, setTotalReferrals] = useState(0);
   const [isWithdrawing, setIsWithdrawing] = useState(false);
-  const [withdrawMethod, setWithdrawMethod] = useState('upi');
+  const [withdrawMethod, setWithdrawMethod] = useState('deriv_wallet');
   const [withdrawalRequests, setWithdrawalRequests] = useState<WithdrawalRequest[]>([]);
   const [showWithdrawVerify, setShowWithdrawVerify] = useState(false);
   const [withdrawVerifyCode, setWithdrawVerifyCode] = useState('');
@@ -243,24 +297,26 @@ const App: React.FC = () => {
   const [withdrawForm, setWithdrawForm] = useState({
     name: '',
     phone: '',
+    derivWalletNickname: '',
+    derivWalletCurrency: 'USD',
     upi: '',
+    bankName: '',
     bankAcc: '',
     bankIfsc: '',
     bankRemarks: '',
+    cryptoCoin: 'USDT',
     cryptoAddr: '',
     cryptoNetwork: '',
     paypalEmail: '',
+    ewalletProvider: 'Wise',
+    ewalletAccount: '',
     amount: ''
   });
   
-  // Admin State
-  const [isAdminLoggedIn, setIsAdminLoggedIn] = useState(false);
-  const [adminPassword, setAdminPassword] = useState('');
-  const [adminError, setAdminError] = useState('');
-  const [adminTab, setAdminTab] = useState<'withdrawals' | 'partners'>('withdrawals');
-  const [rejectingId, setRejectingId] = useState<string | null>(null);
-  const [rejectionReasonInput, setRejectionReasonInput] = useState('');
-  const [supportClickCount, setSupportClickCount] = useState(0);
+  // Notifications, Email Opt-In & User Referral Dashboard State
+  const [showEmailOptInModal, setShowEmailOptInModal] = useState(false);
+  const [userReferralData, setUserReferralData] = useState<UserReferralDashboardData | null>(null);
+  const [isReferralDataLoading, setIsReferralDataLoading] = useState(false);
   const [showGuideModal, setShowGuideModal] = useState(false);
   const [showKycModal, setShowKycModal] = useState(false);
   const [isCreatingRealAccount, setIsCreatingRealAccount] = useState(false);
@@ -297,6 +353,8 @@ const App: React.FC = () => {
     isHistoryLoading,
     openPositions,
     accountStatus,
+    kycState,
+    isAccountStatusLoading,
     sellErrors,
     error,
     success,
@@ -316,7 +374,7 @@ const App: React.FC = () => {
     resetBalance,
     createNewRealAccount,
     refreshAccounts,
-    markKycConfirmed,
+    refreshAccountStatus,
     setOnTradeExecuted,
     setOnTradeClosed
   } = useDeriv();
@@ -324,11 +382,8 @@ const App: React.FC = () => {
   const isKycVerified = useMemo(() => {
     if (!account) return false;
     if (account.is_virtual) return true;
-    return (
-      accountStatus?.authentication?.identity?.status === 'verified' ||
-      localStorage.getItem(`deriv_kyc_confirmed_${account.loginid}`) === 'true'
-    );
-  }, [account, accountStatus]);
+    return kycState === 'verified';
+  }, [account, kycState]);
 
   useEffect(() => {
     if (success) {
@@ -484,19 +539,67 @@ const App: React.FC = () => {
     }
   }, [account?.is_virtual]);
 
+  const fetchUserReferralDashboard = useCallback(async (userId: string) => {
+    setIsReferralDataLoading(true);
+    try {
+      const res = await fetch(`/api/referrals/user/${encodeURIComponent(userId)}?t=${Date.now()}`, {
+        headers: { 'Cache-Control': 'no-cache' },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setUserReferralData(data);
+        if (typeof data.balance === 'number') setReferralBalance(data.balance);
+        if (typeof data.totalReferrals === 'number') setTotalReferrals(data.totalReferrals);
+      }
+    } catch {
+      // ignore transient network errors
+    } finally {
+      setIsReferralDataLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (account?.loginid) {
-      fetch(`/api/referral-balance/${account.loginid}`)
-        .then(res => res.json())
-        .then(data => {
-          setReferralBalance(data.balance || 0);
-          if (data.totalReferrals !== undefined) {
-            setTotalReferrals(data.totalReferrals);
-          }
-        })
-        .catch(err => console.error("Failed to fetch balance:", err));
+      void fetchUserReferralDashboard(account.loginid);
+
+      const storedRef = localStorage.getItem('desi_ref') || localStorage.getItem('referral_code');
+      if (storedRef && storedRef !== account.loginid) {
+        const signupKey = `ref_signup_logged_${account.loginid}`;
+        if (!localStorage.getItem(signupKey)) {
+          localStorage.setItem(signupKey, '1');
+          fetch('/api/referrals/track', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              eventType: 'signup',
+              referrerId: storedRef,
+              referredUserId: account.loginid,
+              source: 'oauth_login',
+            }),
+          }).catch(() => {});
+        }
+      }
     }
-  }, [account?.loginid]);
+  }, [account?.loginid, fetchUserReferralDashboard]);
+
+  // Refresh user referral analytics when visiting Refer & Earn
+  useEffect(() => {
+    if (currentView === AppView.REFER && account?.loginid) {
+      void fetchUserReferralDashboard(account.loginid);
+    }
+  }, [currentView, account?.loginid, fetchUserReferralDashboard]);
+
+  // Non-intrusive Email Alerts opt-in prompt after 14s of session dwell
+  useEffect(() => {
+    if (isAdminRoute) return;
+    if (localStorage.getItem('bynex_email_optin_done') || sessionStorage.getItem('bynex_email_optin_dismissed')) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setShowEmailOptInModal(true);
+    }, 14000);
+    return () => clearTimeout(timer);
+  }, [isAdminRoute]);
 
   // Recurring 30-Minute KYC Verification Reminder Popup
   useEffect(() => {
@@ -540,10 +643,8 @@ const App: React.FC = () => {
   useEffect(() => {
     const fetchWithdrawals = async (retries = 3, delay = 2000) => {
       try {
-        if (import.meta.env.DEV) {
-          console.log("[CASHIER] Fetching withdrawals...");
-        }
-        const apiUrl = `/api/w-requests?t=${Date.now()}`;
+        const userQuery = account?.loginid ? `userId=${encodeURIComponent(account.loginid)}&` : '';
+        const apiUrl = `/api/w-requests?${userQuery}t=${Date.now()}`;
         const res = await fetch(apiUrl, {
           headers: {
             'Accept': 'application/json',
@@ -567,37 +668,27 @@ const App: React.FC = () => {
         if (Array.isArray(data)) {
           setWithdrawalRequests(data);
         } else {
-          if (import.meta.env.DEV) {
-            console.error("[CASHIER] Withdrawals API did not return an array:", data);
-          }
           setWithdrawalRequests([]);
         }
       } catch (err: unknown) {
         const errorMsg = err instanceof Error ? err.message : String(err);
         const isNetworkError = errorMsg === 'Failed to fetch' || errorMsg.includes('NetworkError');
         if (retries > 0 && isNetworkError) {
-          console.warn(`[CASHIER] Network error fetching withdrawals, retrying in ${delay}ms... (${retries} attempts left)`);
           setTimeout(() => fetchWithdrawals(retries - 1, delay * 2), delay);
         } else {
-          if (import.meta.env.DEV) {
-            console.warn("[CASHIER] Notice when fetching withdrawals:", errorMsg);
-          }
           setWithdrawalRequests([]);
         }
       }
     };
     
-    // Initial fetch with delay to ensure server and auth are ready
-    const initialTimer = setTimeout(() => fetchWithdrawals(3, 1000), 1500);
-    
-    // Refresh periodically (every 2 minutes for background)
+    const initialTimer = setTimeout(() => fetchWithdrawals(3, 1000), 800);
     const interval = setInterval(() => fetchWithdrawals(1, 0), 120000); 
     
     return () => {
       clearTimeout(initialTimer);
       clearInterval(interval);
     };
-  }, []);
+  }, [account?.loginid]);
 
   const saveWithdrawalRequest = async (req: WithdrawalRequest): Promise<boolean> => {
     try {
@@ -622,46 +713,9 @@ const App: React.FC = () => {
     }
   };
 
-  const updateRequestStatus = async (id: string, status: 'paid' | 'rejected', reason?: string) => {
-    const request = withdrawalRequests.find(r => r.id === id);
-    if (!request) return;
-
-    try {
-      const res = await fetch(`/api/w-requests/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status, rejectionReason: reason })
-      });
-      const data = await res.json();
-      if (data.success) {
-        if (status === 'rejected' && request.userId === account?.loginid) {
-          setReferralBalance(prev => prev + request.amount);
-        }
-        setWithdrawalRequests(prev => prev.map(r => r.id === id ? { ...r, status, rejectionReason: reason } : r));
-      } else {
-        setCustomAlert(data.error || "Failed to update status");
-      }
-    } catch (err) {
-      console.error("Failed to update status:", err);
-      setCustomAlert("Failed to update status");
-    }
-  };
-
   useEffect(() => {
     clearProposals();
   }, [selectedSymbol, clearProposals]);
-
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const ref = params.get('ref');
-
-    if (ref) {
-      localStorage.setItem('desi_ref', ref);
-    }
-
-    // Refresh contract IDs on mount
-    clearProposals();
-  }, []);
 
   useEffect(() => {
     // Removed mass subscription to all markets to prevent rate limit errors.
@@ -1082,33 +1136,74 @@ const App: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Payment Method</label>
-                  <div className="grid grid-cols-2 gap-2">
+                  <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Available Payment Options</label>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                     {[
-                      { id: 'upi', label: 'UPI / PhonePe', icon: <Smartphone className="w-4 h-4" /> },
-                      { id: 'bank', label: 'Bank Transfer', icon: <CreditCard className="w-4 h-4" /> },
+                      { id: 'deriv_wallet', label: 'Deriv Wallet', icon: <Wallet className="w-4 h-4" /> },
                       { id: 'crypto', label: 'Crypto', icon: <Bitcoin className="w-4 h-4" /> },
                       { id: 'paypal', label: 'PayPal', icon: <Globe className="w-4 h-4" /> },
+                      { id: 'bank', label: 'Bank Transfer', icon: <CreditCard className="w-4 h-4" /> },
+                      { id: 'upi', label: 'UPI / Mobile', icon: <Smartphone className="w-4 h-4" /> },
+                      { id: 'ewallet', label: 'Global E-Wallet', icon: <Globe className="w-4 h-4" /> },
                     ].map(m => (
-                      <button 
-                        key={m.id} 
+                      <button
+                        key={m.id}
+                        type="button"
                         onClick={() => setWithdrawMethod(m.id)}
                         className={`flex items-center gap-2 p-3 border rounded-xl text-[10px] font-black uppercase transition-all ${
-                          withdrawMethod === m.id ? 'bg-red-600 border-red-600 text-white' : 'bg-white/5 border-white/10 text-gray-500 hover:bg-white/10'
+                          withdrawMethod === m.id ? 'bg-red-600 border-red-600 text-white' : 'bg-white/5 border-white/10 text-gray-400 hover:bg-white/10'
                         }`}
                       >
                         {m.icon}
-                        {m.label}
+                        <span className="truncate">{m.label}</span>
                       </button>
                     ))}
                   </div>
                 </div>
 
-                {/* Dynamic Fields */}
+                {/* Dynamic Payment Details */}
                 <div className="space-y-4 animate-in fade-in slide-in-from-top-2 duration-300">
+                  {withdrawMethod === 'deriv_wallet' && (
+                    <div className="space-y-3">
+                      <div>
+                        <div className="flex items-center justify-between mb-2">
+                          <label className="block text-[10px] font-black text-gray-500 uppercase">Deriv Wallet Nickname / Account ID</label>
+                          {account?.loginid && (
+                            <button
+                              type="button"
+                              onClick={() => setWithdrawForm({ ...withdrawForm, derivWalletNickname: account.loginid })}
+                              className="text-[10px] font-bold text-emerald-400 hover:underline"
+                            >
+                              Use {account.loginid}
+                            </button>
+                          )}
+                        </div>
+                        <input
+                          type="text"
+                          value={withdrawForm.derivWalletNickname}
+                          onChange={(e) => setWithdrawForm({ ...withdrawForm, derivWalletNickname: e.target.value })}
+                          className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold font-mono outline-none focus:border-red-500/50"
+                          placeholder="Your Deriv Wallet Nickname or CR/MF ID"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Wallet Currency</label>
+                        <select
+                          value={withdrawForm.derivWalletCurrency}
+                          onChange={(e) => setWithdrawForm({ ...withdrawForm, derivWalletCurrency: e.target.value })}
+                          className="w-full bg-[#111722] border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50"
+                        >
+                          {['USD', 'USDC', 'USDT', 'BTC', 'ETH', 'EUR', 'GBP'].map((cur) => (
+                            <option key={cur} value={cur}>{cur}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  )}
+
                   {withdrawMethod === 'upi' && (
                     <div>
-                      <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">UPI ID / PhonePe Number</label>
+                      <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">UPI ID / PhonePe / GPay / Paytm</label>
                       <input 
                         type="text" 
                         value={withdrawForm.upi}
@@ -1122,23 +1217,33 @@ const App: React.FC = () => {
                   {withdrawMethod === 'bank' && (
                     <div className="space-y-4">
                       <div>
-                        <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Account Number</label>
+                        <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Bank Name</label>
+                        <input
+                          type="text"
+                          value={withdrawForm.bankName}
+                          onChange={(e) => setWithdrawForm({...withdrawForm, bankName: e.target.value})}
+                          className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50"
+                          placeholder="e.g. HDFC / Chase / HSBC"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Account Number / IBAN</label>
                         <input 
                           type="text" 
                           value={withdrawForm.bankAcc}
                           onChange={(e) => setWithdrawForm({...withdrawForm, bankAcc: e.target.value})}
                           className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50" 
-                          placeholder="Bank Account Number" 
+                          placeholder="Bank Account Number or IBAN" 
                         />
                       </div>
                       <div>
-                        <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">IFSC Code</label>
+                        <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">IFSC / SWIFT / Routing Code</label>
                         <input 
                           type="text" 
                           value={withdrawForm.bankIfsc}
                           onChange={(e) => setWithdrawForm({...withdrawForm, bankIfsc: e.target.value})}
                           className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50" 
-                          placeholder="Bank IFSC Code" 
+                          placeholder="IFSC / SWIFT / BIC" 
                         />
                       </div>
                       <div>
@@ -1148,7 +1253,7 @@ const App: React.FC = () => {
                           value={withdrawForm.bankRemarks}
                           onChange={(e) => setWithdrawForm({...withdrawForm, bankRemarks: e.target.value})}
                           className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50" 
-                          placeholder="Any specific instructions" 
+                          placeholder="Branch or beneficiary instructions" 
                         />
                       </div>
                     </div>
@@ -1156,28 +1261,45 @@ const App: React.FC = () => {
 
                   {withdrawMethod === 'crypto' && (
                     <div className="space-y-4">
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Coin / Token</label>
+                          <select
+                            value={withdrawForm.cryptoCoin}
+                            onChange={(e) => setWithdrawForm({...withdrawForm, cryptoCoin: e.target.value})}
+                            className="w-full bg-[#111722] border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50"
+                          >
+                            {['USDT', 'USDC', 'BTC', 'ETH', 'LTC'].map((coin) => (
+                              <option key={coin} value={coin}>{coin}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Network</label>
+                          <select 
+                            value={withdrawForm.cryptoNetwork}
+                            onChange={(e) => setWithdrawForm({...withdrawForm, cryptoNetwork: e.target.value})}
+                            className="w-full bg-[#111722] border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50"
+                          >
+                            <option value="">Select Network</option>
+                            <option value="TRC20">TRC20 (Tron)</option>
+                            <option value="ERC20">ERC20 (Ethereum)</option>
+                            <option value="BEP20">BEP20 (BSC)</option>
+                            <option value="SOL">Solana</option>
+                            <option value="BTC">Bitcoin</option>
+                            <option value="LTC">Litecoin</option>
+                          </select>
+                        </div>
+                      </div>
                       <div>
-                        <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Crypto Address</label>
+                        <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Crypto Wallet Address</label>
                         <input 
                           type="text" 
                           value={withdrawForm.cryptoAddr}
                           onChange={(e) => setWithdrawForm({...withdrawForm, cryptoAddr: e.target.value})}
-                          className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50" 
-                          placeholder="Wallet Address (USDT)" 
+                          className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold font-mono outline-none focus:border-red-500/50" 
+                          placeholder={`Enter ${withdrawForm.cryptoCoin} destination address`} 
                         />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Network</label>
-                        <select 
-                          value={withdrawForm.cryptoNetwork}
-                          onChange={(e) => setWithdrawForm({...withdrawForm, cryptoNetwork: e.target.value})}
-                          className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50"
-                        >
-                          <option value="">Select Network</option>
-                          <option value="trc20">TRC20 (Tron)</option>
-                          <option value="erc20">ERC20 (Ethereum)</option>
-                          <option value="bep20">BEP20 (BSC)</option>
-                        </select>
                       </div>
                     </div>
                   )}
@@ -1194,6 +1316,33 @@ const App: React.FC = () => {
                       />
                     </div>
                   )}
+
+                  {withdrawMethod === 'ewallet' && (
+                    <div className="space-y-4">
+                      <div>
+                        <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">E-Wallet Provider</label>
+                        <select
+                          value={withdrawForm.ewalletProvider}
+                          onChange={(e) => setWithdrawForm({...withdrawForm, ewalletProvider: e.target.value})}
+                          className="w-full bg-[#111722] border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50"
+                        >
+                          {['Wise', 'Skrill', 'Neteller', 'Perfect Money', 'Revolut', 'AirTM'].map((p) => (
+                            <option key={p} value={p}>{p}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Account Email / Wallet ID</label>
+                        <input
+                          type="text"
+                          value={withdrawForm.ewalletAccount}
+                          onChange={(e) => setWithdrawForm({...withdrawForm, ewalletAccount: e.target.value})}
+                          className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50"
+                          placeholder={`${withdrawForm.ewalletProvider} email or wallet ID`}
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
               <button 
@@ -1204,12 +1353,16 @@ const App: React.FC = () => {
                     setCustomAlert('Please enter your full name.');
                     return;
                   }
+                  if (withdrawMethod === 'deriv_wallet' && !withdrawForm.derivWalletNickname.trim()) {
+                    setCustomAlert('Please enter your Deriv Wallet nickname or account ID.');
+                    return;
+                  }
                   if (withdrawMethod === 'upi' && !withdrawForm.upi.trim()) {
-                    setCustomAlert('Please enter a valid UPI ID or PhonePe number.');
+                    setCustomAlert('Please enter a valid UPI ID or mobile wallet number.');
                     return;
                   }
                   if (withdrawMethod === 'bank' && (!withdrawForm.bankAcc.trim() || !withdrawForm.bankIfsc.trim())) {
-                    setCustomAlert('Please enter both Bank Account Number and IFSC Code.');
+                    setCustomAlert('Please enter both Bank Account Number / IBAN and IFSC / SWIFT Code.');
                     return;
                   }
                   if (withdrawMethod === 'crypto' && (!withdrawForm.cryptoAddr.trim() || !withdrawForm.cryptoNetwork)) {
@@ -1220,24 +1373,40 @@ const App: React.FC = () => {
                     setCustomAlert('Please enter your PayPal email address.');
                     return;
                   }
+                  if (withdrawMethod === 'ewallet' && !withdrawForm.ewalletAccount.trim()) {
+                    setCustomAlert(`Please enter your ${withdrawForm.ewalletProvider} email or wallet ID.`);
+                    return;
+                  }
+
+                  const formattedDetails =
+                    withdrawMethod === 'deriv_wallet'
+                      ? `${withdrawForm.derivWalletNickname.trim()} (${withdrawForm.derivWalletCurrency})`
+                      : withdrawMethod === 'upi'
+                      ? withdrawForm.upi.trim()
+                      : withdrawMethod === 'bank'
+                      ? `${withdrawForm.bankName.trim() ? `${withdrawForm.bankName.trim()} - ` : ''}${withdrawForm.bankAcc.trim()} (${withdrawForm.bankIfsc.trim()})${withdrawForm.bankRemarks.trim() ? ` - ${withdrawForm.bankRemarks.trim()}` : ''}`
+                      : withdrawMethod === 'crypto'
+                      ? `${withdrawForm.cryptoCoin}: ${withdrawForm.cryptoAddr.trim()} (${withdrawForm.cryptoNetwork})`
+                      : withdrawMethod === 'ewallet'
+                      ? `${withdrawForm.ewalletProvider}: ${withdrawForm.ewalletAccount.trim()}`
+                      : withdrawForm.paypalEmail.trim();
 
                   setIsWithdrawing(true);
                   const newRequest: WithdrawalRequest = {
                     id: Math.random().toString(36).slice(2, 11),
                     userId: account?.loginid || 'guest',
                     amount: parsedAmount,
+                    currency: withdrawMethod === 'deriv_wallet' ? withdrawForm.derivWalletCurrency : (account?.currency || 'USD'),
                     method: withdrawMethod,
-                    details: withdrawMethod === 'upi' ? withdrawForm.upi.trim() : 
-                             withdrawMethod === 'bank' ? `${withdrawForm.bankAcc.trim()} (${withdrawForm.bankIfsc.trim()})${withdrawForm.bankRemarks.trim() ? ` - ${withdrawForm.bankRemarks.trim()}` : ''}` :
-                             withdrawMethod === 'crypto' ? `${withdrawForm.cryptoAddr.trim()} (${withdrawForm.cryptoNetwork})` :
-                             withdrawForm.paypalEmail.trim(),
+                    details: formattedDetails,
+                    walletNickname: withdrawMethod === 'deriv_wallet' ? withdrawForm.derivWalletNickname.trim() : null,
                     status: 'pending',
                     timestamp: Date.now()
                   };
                   const ok = await saveWithdrawalRequest(newRequest);
                   setIsWithdrawing(false);
                   if (ok) {
-                    setCustomAlert('Withdrawal request submitted successfully! Our team will process it within 24 hours.');
+                    setCustomAlert('Withdrawal request submitted! Track real-time payout status under Refer & Earn → Payout History.');
                     setWithdrawForm(prev => ({ ...prev, amount: '' }));
                     setCurrentView(AppView.REFER);
                   }
@@ -1260,244 +1429,23 @@ const App: React.FC = () => {
           </div>
         );
 
-      case AppView.ADMIN:
-        if (!isAdminLoggedIn) {
-          return (
-            <div className="p-6 flex flex-col items-center justify-center h-full">
-              <div className="w-full max-w-sm bg-[#141922] border border-white/10 rounded-3xl p-8 space-y-6 text-center">
-                <div className="w-16 h-16 bg-red-600/10 rounded-full flex items-center justify-center mx-auto">
-                  <Lock className="w-8 h-8 text-red-500" />
-                </div>
-                <div>
-                  <h2 className="text-xl font-black italic uppercase">Admin Access</h2>
-                  <p className="text-xs font-bold text-gray-500 uppercase mt-2">Enter password to continue</p>
-                </div>
-                
-                <div className="space-y-4">
-                  <input 
-                    type="password" 
-                    value={adminPassword}
-                    onChange={(e) => {
-                      setAdminPassword(e.target.value);
-                      setAdminError('');
-                    }}
-                    className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50 text-center tracking-widest" 
-                    placeholder="••••••" 
-                  />
-                  {adminError && <p className="text-[10px] font-bold text-red-500 uppercase">{adminError}</p>}
-                  
-                  <button 
-                    onClick={() => {
-                      if (adminPassword === 'Kiran87289502165802') {
-                        setIsAdminLoggedIn(true);
-                        setAdminPassword('');
-                      } else {
-                        setAdminError('Invalid Password');
-                      }
-                    }}
-                    className="w-full py-4 bg-red-600 rounded-2xl font-black text-sm uppercase shadow-lg shadow-red-600/20 hover:bg-red-500 transition-colors"
-                  >
-                    Login
-                  </button>
-                  
-                  <button 
-                    onClick={() => setCurrentView(AppView.REFER)}
-                    className="text-[10px] font-bold text-gray-500 uppercase hover:text-white"
-                  >
-                    Back to App
-                  </button>
-                </div>
-              </div>
-            </div>
-          );
-        }
-
-        return (
-          <div className="p-4 sm:p-6 space-y-6 h-full overflow-y-auto pb-24 max-w-4xl mx-auto w-full">
-            <div className="flex items-center justify-between mb-2">
-              <div className="flex items-center gap-4">
-                <button onClick={() => setCurrentView(AppView.REFER)} className="p-2 bg-white/5 rounded-full hover:bg-white/10">
-                  <ArrowDownRight className="w-5 h-5 rotate-135" />
-                </button>
-                <h2 className="text-xl font-black italic uppercase">Admin Dashboard</h2>
-              </div>
-              <button 
-                onClick={() => setIsAdminLoggedIn(false)}
-                className="p-2 bg-red-500/10 rounded-full text-red-500 hover:bg-red-500/20"
-              >
-                <LogOut className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 bg-white/5 p-1 rounded-2xl border border-white/10">
-              <button
-                onClick={() => setAdminTab('withdrawals')}
-                className={`py-2.5 rounded-xl text-xs font-black uppercase tracking-wider transition-colors ${
-                  adminTab === 'withdrawals'
-                    ? 'bg-red-600 text-white shadow-lg shadow-red-600/20'
-                    : 'text-gray-400 hover:text-white'
-                }`}
-              >
-                Withdrawals
-              </button>
-              <button
-                onClick={() => setAdminTab('partners')}
-                className={`py-2.5 rounded-xl text-xs font-black uppercase tracking-wider transition-colors ${
-                  adminTab === 'partners'
-                    ? 'bg-red-600 text-white shadow-lg shadow-red-600/20'
-                    : 'text-gray-400 hover:text-white'
-                }`}
-              >
-                Markup & Partners
-              </button>
-            </div>
-
-            {adminTab === 'partners' ? (
-              <PartnerVerificationPanel />
-            ) : (
-              <>
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="bg-white/5 border border-white/5 p-4 rounded-2xl">
-                    <p className="text-[10px] font-black text-gray-500 uppercase mb-1">Pending</p>
-                    <p className="text-2xl font-black text-yellow-500 tabular-nums">
-                      {(withdrawalRequests || []).filter(r => r.status === 'pending').length}
-                    </p>
-                  </div>
-                  <div className="bg-white/5 border border-white/5 p-4 rounded-2xl">
-                    <p className="text-[10px] font-black text-gray-500 uppercase mb-1">Paid Total</p>
-                    <p className="text-2xl font-black text-green-500 tabular-nums">
-                      {(Array.isArray(withdrawalRequests) ? withdrawalRequests : []).filter(r => r.status === 'paid').reduce((acc, curr) => acc + curr.amount, 0).toFixed(getCurrencyConfig(account?.currency || 'USD').decimals)} {account?.currency || 'USD'}
-                    </p>
-                  </div>
-                </div>
-                
-                <div className="space-y-4">
-                  <h3 className="text-sm font-black text-gray-500 uppercase px-2">Recent Requests</h3>
-                  
-                  {(withdrawalRequests || []).length === 0 ? (
-                    <div className="flex flex-col items-center justify-center py-20 opacity-20">
-                      <Wallet className="w-16 h-16 mb-4" />
-                      <p className="font-black uppercase text-xs">No requests found</p>
-                    </div>
-                  ) : (
-                    (Array.isArray(withdrawalRequests) ? withdrawalRequests : []).map(req => (
-                      <div key={req.id} className={`bg-white/5 border border-white/5 p-4 rounded-2xl space-y-3 ${req.status !== 'pending' ? 'opacity-50' : ''}`}>
-                        <div className="flex items-center justify-between">
-                          <div>
-                            <p className="text-sm font-black text-white uppercase">{req.userId}</p>
-                            <p className="text-[10px] font-bold text-gray-500 uppercase">{format(req.timestamp, 'MMM dd, HH:mm')}</p>
-                          </div>
-                          <div className="text-right">
-                            <p className="text-lg font-black text-white tabular-nums">{req.amount.toFixed(getCurrencyConfig(account?.currency || 'USD').decimals)} {account?.currency || 'USD'}</p>
-                            <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
-                              req.status === 'pending' ? 'bg-yellow-500/20 text-yellow-500' :
-                              req.status === 'paid' ? 'bg-green-500/20 text-green-500' :
-                              'bg-red-500/20 text-red-500'
-                            }`}>
-                              {req.status}
-                            </span>
-                          </div>
-                        </div>
-                        
-                        <div className="bg-black/20 p-3 rounded-xl border border-white/5">
-                          <div className="flex items-center justify-between mb-1">
-                            <span className="text-[10px] font-bold text-gray-500 uppercase">Method</span>
-                            <span className="text-[10px] font-bold text-white uppercase">{req.method}</span>
-                          </div>
-                          <div className="flex items-center justify-between">
-                            <span className="text-[10px] font-bold text-gray-500 uppercase">Details</span>
-                            <span className="text-[10px] font-mono text-white break-all text-right max-w-[70%]">{req.details}</span>
-                          </div>
-                        </div>
-
-                        {req.status === 'pending' && (
-                          rejectingId === req.id ? (
-                            <div className="space-y-2 pt-2">
-                              <input
-                                type="text"
-                                value={rejectionReasonInput}
-                                onChange={(e) => setRejectionReasonInput(e.target.value)}
-                                placeholder="Enter rejection reason..."
-                                className="w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-red-500/60"
-                              />
-                              <div className="grid grid-cols-2 gap-2">
-                                <button
-                                  onClick={() => {
-                                    setRejectingId(null);
-                                    setRejectionReasonInput('');
-                                  }}
-                                  className="py-2 bg-white/5 border border-white/10 rounded-xl text-[10px] font-black text-gray-300 uppercase hover:bg-white/10"
-                                >
-                                  Cancel
-                                </button>
-                                <button
-                                  onClick={() => {
-                                    const trimmed = rejectionReasonInput.trim();
-                                    if (!trimmed) {
-                                      setCustomAlert('Please enter a rejection reason.');
-                                      return;
-                                    }
-                                    void updateRequestStatus(req.id, 'rejected', trimmed);
-                                    setRejectingId(null);
-                                    setRejectionReasonInput('');
-                                  }}
-                                  className="py-2 bg-red-600 rounded-xl text-[10px] font-black text-white uppercase hover:bg-red-500"
-                                >
-                                  Confirm Reject
-                                </button>
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="grid grid-cols-2 gap-2 pt-2">
-                              <button 
-                                onClick={() => {
-                                  setRejectingId(req.id);
-                                  setRejectionReasonInput('');
-                                }}
-                                className="py-2 bg-red-500/10 border border-red-500/20 rounded-xl text-[10px] font-black text-red-500 uppercase hover:bg-red-500/20"
-                              >
-                                Reject
-                              </button>
-                              <button 
-                                onClick={() => void updateRequestStatus(req.id, 'paid')}
-                                className="py-2 bg-green-500/10 border border-green-500/20 rounded-xl text-[10px] font-black text-green-500 uppercase hover:bg-green-500/20"
-                              >
-                                Mark Paid
-                              </button>
-                            </div>
-                          )
-                        )}
-                      </div>
-                    ))
-                  )}
-                </div>
-              </>
-            )}
-          </div>
-        );
-
       case AppView.REFER:
         return (
-          <div className="p-6 space-y-6 relative z-10">
-            <div className="text-center space-y-4 mb-8">
-              <div className="w-20 h-20 bg-red-600/10 rounded-full flex items-center justify-center mx-auto mb-4">
-                <Users className="w-10 h-10 text-red-500" />
+          <div className="p-4 sm:p-6 space-y-6 relative z-10 max-w-4xl mx-auto w-full">
+            <div className="text-center space-y-3 mb-4">
+              <div className="w-16 h-16 bg-red-600/10 rounded-full flex items-center justify-center mx-auto border border-red-500/20">
+                <Users className="w-8 h-8 text-red-500" />
               </div>
-              <h2 className="text-3xl font-black italic uppercase leading-none" onClick={() => {
-                if (supportClickCount >= 5) {
-                  setCurrentView(AppView.ADMIN);
-                  setSupportClickCount(0);
-                } else {
-                  setSupportClickCount(prev => prev + 1);
-                }
-              }}>Refer & Earn</h2>
-              <p className="text-[10px] font-bold text-gray-500 uppercase tracking-widest">Build your trading network</p>
+              <h2 className="text-2xl sm:text-3xl font-black italic uppercase leading-none">Refer &amp; Earn</h2>
+              <p className="text-[10px] font-bold text-gray-500 uppercase tracking-widest">
+                Live Traffic, Clicks, Signups &amp; Commission Tracking
+              </p>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div className="bg-white/5 border border-white/5 p-4 rounded-2xl text-center">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="bg-white/5 border border-white/10 p-4 rounded-2xl text-center">
                 <p className="text-[10px] font-black text-gray-500 uppercase mb-1">Your Earnings</p>
-                <p className="text-2xl font-black text-red-500">
+                <p className="text-xl font-black text-red-500 tabular-nums">
                   <AnimatedNumber
                     value={referralBalance}
                     decimals={getCurrencyConfig(account?.currency || 'USD').decimals}
@@ -1506,9 +1454,23 @@ const App: React.FC = () => {
                   />
                 </p>
               </div>
-              <div className="bg-white/5 border border-white/5 p-4 rounded-2xl text-center">
-                <p className="text-[10px] font-black text-gray-500 uppercase mb-1">Total Referrals</p>
-                <p className="text-2xl font-black text-white">{totalReferrals}</p>
+              <div className="bg-white/5 border border-white/10 p-4 rounded-2xl text-center">
+                <div className="flex items-center justify-center gap-1 text-[10px] font-black text-blue-400 uppercase mb-1">
+                  <MousePointerClick className="w-3 h-3" />
+                  <span>Link Clicks</span>
+                </div>
+                <p className="text-xl font-black text-white tabular-nums">{userReferralData?.clicks ?? 0}</p>
+              </div>
+              <div className="bg-white/5 border border-white/10 p-4 rounded-2xl text-center">
+                <div className="flex items-center justify-center gap-1 text-[10px] font-black text-emerald-400 uppercase mb-1">
+                  <UserPlus className="w-3 h-3" />
+                  <span>Signups</span>
+                </div>
+                <p className="text-xl font-black text-white tabular-nums">{userReferralData?.signups ?? 0}</p>
+              </div>
+              <div className="bg-white/5 border border-white/10 p-4 rounded-2xl text-center">
+                <p className="text-[10px] font-black text-gray-500 uppercase mb-1">Active Referrals</p>
+                <p className="text-xl font-black text-white tabular-nums">{totalReferrals}</p>
               </div>
             </div>
 
@@ -1522,21 +1484,32 @@ const App: React.FC = () => {
               </div>
             )}
 
-            <div className="bg-white/5 border border-white/5 p-6 rounded-[2rem] space-y-4">
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="text-sm font-black uppercase italic">Referral Earnings</h3>
-                <button 
-                  disabled={referralBalance < 10}
-                  onClick={() => setCurrentView(AppView.WITHDRAW)}
-                  className="px-4 py-2 bg-red-600 rounded-xl text-[10px] font-black uppercase shadow-lg shadow-red-600/20 disabled:opacity-50 disabled:grayscale"
-                >
-                  Withdraw Profit
-                </button>
+            <div className="bg-white/5 border border-white/10 p-5 sm:p-6 rounded-3xl space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-black uppercase italic">Your Referral Link</h3>
+                <div className="flex items-center gap-2">
+                  {account?.loginid && (
+                    <button
+                      onClick={() => void fetchUserReferralDashboard(account.loginid)}
+                      disabled={isReferralDataLoading}
+                      className="px-3 py-1.5 bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl text-[10px] font-black uppercase flex items-center gap-1 text-gray-300"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isReferralDataLoading ? 'animate-spin' : ''}`} />
+                      <span>Refresh</span>
+                    </button>
+                  )}
+                  <button 
+                    disabled={referralBalance < 10}
+                    onClick={() => setCurrentView(AppView.WITHDRAW)}
+                    className="px-4 py-1.5 bg-red-600 rounded-xl text-[10px] font-black uppercase shadow-lg shadow-red-600/20 disabled:opacity-50 disabled:grayscale"
+                  >
+                    Withdraw Profit
+                  </button>
+                </div>
               </div>
-              <h3 className="text-sm font-black uppercase italic">Your Referral Link</h3>
               <div className="flex items-center gap-2 bg-black/40 p-3 rounded-xl border border-white/5">
                 <div 
-                  className={`flex-1 bg-transparent text-[10px] font-mono font-bold outline-none break-all ${!realAccount ? 'text-gray-600' : 'text-gray-400'}`}
+                  className={`flex-1 bg-transparent text-[10px] font-mono font-bold outline-none break-all ${!realAccount ? 'text-gray-600' : 'text-gray-300'}`}
                 >
                   {referralLink}
                 </div>
@@ -1549,8 +1522,75 @@ const App: React.FC = () => {
                 </button>
               </div>
               <p className="text-[10px] font-bold text-gray-500 uppercase leading-relaxed">
-                {!realAccount ? 'Open a Real Account to get your referral link.' : 'Share this link with your friends. When they trade on a real account, you earn 2% of their trade volume instantly.'}
+                {!realAccount ? 'Open a Real Account to get your referral link.' : 'Share this link with friends. Clicks, visits, signups, and 2% trade commissions are logged live.'}
               </p>
+            </div>
+
+            {(userReferralData?.trafficBySource?.length ?? 0) > 0 && (
+              <div className="bg-white/5 border border-white/10 p-5 rounded-3xl space-y-3">
+                <p className="text-[10px] font-black uppercase text-gray-400">Traffic Sources</p>
+                <div className="flex flex-wrap gap-2">
+                  {userReferralData?.trafficBySource.map((src) => (
+                    <div key={src.source} className="px-3 py-1.5 bg-black/30 border border-white/10 rounded-xl text-[10px] flex items-center gap-2">
+                      <span className="font-bold text-white uppercase">{src.source}</span>
+                      <span className="text-blue-400 font-mono">{src.clicks} clicks</span>
+                      <span className="text-emerald-400 font-mono">{src.signups} signups</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Referral History & Activity Feed */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between px-2">
+                <h3 className="text-sm font-black uppercase italic">Referral History &amp; Traffic Logs</h3>
+                <span className="text-[10px] font-bold text-gray-400 uppercase">
+                  Conv: {userReferralData?.conversionRate ?? 0}%
+                </span>
+              </div>
+              {(userReferralData?.history?.length ?? 0) === 0 ? (
+                <div className="p-4 bg-white/5 rounded-2xl border border-white/5 text-center">
+                  <p className="text-[10px] font-bold text-gray-500 uppercase">No referral clicks, signups, or commissions recorded yet</p>
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                  {userReferralData?.history.map((item) =>
+                    item.kind === 'commission' ? (
+                      <div key={item.id} className="bg-emerald-500/5 border border-emerald-500/20 p-3.5 rounded-2xl flex items-center justify-between">
+                        <div>
+                          <p className="text-xs font-black text-emerald-400 uppercase">2% Commission Earned</p>
+                          <p className="text-[10px] font-mono text-gray-400">
+                            Trader: {item.referredUserId || item.referrerId}
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <p className="text-sm font-black text-emerald-400 font-mono">+${Number(item.amount || 0).toFixed(4)}</p>
+                          <p className="text-[9px] text-gray-500">{format(new Date(item.timestamp), 'MMM dd, HH:mm')}</p>
+                        </div>
+                      </div>
+                    ) : (
+                      <div key={item.id} className="bg-white/5 border border-white/5 p-3.5 rounded-2xl flex items-center justify-between">
+                        <div>
+                          <span className={`text-[9px] font-black uppercase px-2 py-0.5 rounded ${
+                            item.kind === 'signup'
+                              ? 'bg-emerald-500/20 text-emerald-400'
+                              : 'bg-blue-500/20 text-blue-400'
+                          }`}>
+                            {item.kind}
+                          </span>
+                          <p className="text-[10px] font-bold text-gray-300 mt-1">
+                            Source: {item.source} {item.referredUserId ? `• User: ${item.referredUserId}` : ''}
+                          </p>
+                        </div>
+                        <p className="text-[10px] text-gray-500 font-mono">
+                          {format(new Date(item.timestamp), 'MMM dd, HH:mm')}
+                        </p>
+                      </div>
+                    )
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="space-y-3">
@@ -1560,30 +1600,54 @@ const App: React.FC = () => {
                   <p className="text-[10px] font-bold text-gray-500 uppercase">No payout history found</p>
                 </div>
               ) : (
-                (Array.isArray(withdrawalRequests) ? withdrawalRequests : []).filter(r => r.userId === (account?.loginid || 'guest')).map(req => (
-                  <div key={req.id} className="bg-white/5 border border-white/5 p-4 rounded-2xl space-y-2">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <p className="text-sm font-black text-white">{req.amount.toFixed(getCurrencyConfig(account?.currency || 'USD').decimals)} {account?.currency || 'USD'}</p>
-                        <p className="text-[10px] font-bold text-gray-500 uppercase">{format(req.timestamp, 'MMM dd, HH:mm')}</p>
+                (Array.isArray(withdrawalRequests) ? withdrawalRequests : []).filter(r => r.userId === (account?.loginid || 'guest')).map(req => {
+                  const statusStr = String(req.status || 'pending').toLowerCase();
+                  const statusBadge =
+                    statusStr === 'paid' || statusStr === 'payment_successful'
+                      ? { label: 'Payment Successful', cls: 'bg-emerald-500/20 text-emerald-400' }
+                      : statusStr === 'payment_sent'
+                      ? { label: 'Payment Sent', cls: 'bg-blue-500/20 text-blue-400' }
+                      : statusStr === 'payment_on_hold'
+                      ? { label: 'Payment On Hold', cls: 'bg-orange-500/20 text-orange-400' }
+                      : statusStr === 'rejected' || statusStr === 'payment_canceled'
+                      ? { label: 'Payment Canceled', cls: 'bg-red-500/20 text-red-400' }
+                      : { label: 'Pending', cls: 'bg-yellow-500/20 text-yellow-400' };
+                  const note = req.statusNote || req.rejectionReason;
+                  return (
+                    <div key={req.id} className="bg-white/5 border border-white/5 p-4 rounded-2xl space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <p className="text-sm font-black text-white">
+                            {req.amount.toFixed(getCurrencyConfig(req.currency || account?.currency || 'USD').decimals)} {req.currency || account?.currency || 'USD'}
+                          </p>
+                          <p className="text-[10px] font-bold text-gray-400 uppercase">
+                            {req.method.replace(/_/g, ' ')} • {format(req.timestamp, 'MMM dd, HH:mm')}
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <span className={`text-[10px] font-bold uppercase px-2.5 py-0.5 rounded ${statusBadge.cls}`}>
+                            {statusBadge.label}
+                          </span>
+                        </div>
                       </div>
-                      <div className="text-right">
-                        <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
-                          req.status === 'pending' ? 'bg-yellow-500/20 text-yellow-500' :
-                          req.status === 'paid' ? 'bg-green-500/20 text-green-500' :
-                          'bg-red-500/20 text-red-500'
+                      {req.details && (
+                        <p className="text-[10px] font-mono text-gray-400 break-all">{req.details}</p>
+                      )}
+                      {req.transactionId && (
+                        <p className="text-[10px] font-mono text-blue-300 break-all">Ref / TX ID: {req.transactionId}</p>
+                      )}
+                      {note && (
+                        <div className={`border p-2 rounded-xl ${
+                          statusStr === 'rejected' || statusStr === 'payment_canceled'
+                            ? 'bg-red-500/10 border-red-500/20 text-red-400'
+                            : 'bg-white/5 border-white/10 text-amber-300'
                         }`}>
-                          {req.status === 'paid' ? 'PAID' : req.status}
-                        </span>
-                      </div>
+                          <p className="text-[10px] font-bold uppercase">Note: {note}</p>
+                        </div>
+                      )}
                     </div>
-                    {req.status === 'rejected' && req.rejectionReason && (
-                      <div className="bg-red-500/10 border border-red-500/20 p-2 rounded-xl">
-                        <p className="text-[10px] font-bold text-red-500 uppercase">Reason: {req.rejectionReason}</p>
-                      </div>
-                    )}
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
 
@@ -1903,7 +1967,7 @@ const App: React.FC = () => {
                   </div>
                 )}
 
-                {/* KYC Verification Status Card */}
+                {/* Live Deriv KYC Verification Status Card */}
                 <div className="p-5 bg-[#141922] rounded-3xl border border-white/10 space-y-3 shadow-lg">
                   <div className="flex items-center justify-between">
                     <h3 className="text-xs font-black uppercase text-gray-400 tracking-wider flex items-center gap-2">
@@ -1911,52 +1975,76 @@ const App: React.FC = () => {
                       KYC Verification Status
                     </h3>
                     <span className={`px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider ${
-                      account.is_virtual 
+                      account.is_virtual
                         ? 'bg-blue-500/20 text-blue-400 border border-blue-500/30'
-                        : (isKycVerified 
-                            ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                            : 'bg-amber-500/20 text-amber-400 border border-amber-500/30')
+                        : kycState === 'verified'
+                        ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+                        : kycState === 'rejected'
+                        ? 'bg-red-500/20 text-red-400 border border-red-500/30'
+                        : 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
                     }`}>
-                      {account.is_virtual 
+                      {account.is_virtual
                         ? 'Demo Mode Active'
-                        : (isKycVerified ? 'Verified ✓' : 'Verification Required')}
+                        : kycState === 'verified'
+                        ? 'Verified'
+                        : kycState === 'pending'
+                        ? 'Pending Review'
+                        : kycState === 'rejected'
+                        ? 'Rejected'
+                        : kycState === 'loading'
+                        ? 'Checking...'
+                        : 'Complete KYC'}
                     </span>
                   </div>
 
                   <div className="p-4 bg-white/5 rounded-2xl border border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
-                      <p className="text-[10px] font-black text-gray-400 uppercase">Proof of Identity (POI)</p>
+                      <p className="text-[10px] font-black text-gray-400 uppercase">Proof of Identity (Deriv Live Status)</p>
                       <p className={`text-sm font-black mt-0.5 ${
-                        account.is_virtual || isKycVerified
+                        account.is_virtual || kycState === 'verified'
                           ? 'text-emerald-400'
+                          : kycState === 'rejected'
+                          ? 'text-red-400'
                           : 'text-amber-400'
                       }`}>
-                        {account.is_virtual 
-                          ? 'Verified for Virtual Trading' 
-                          : (isKycVerified ? 'Identity Verified ✓' : 'Unverified / Action Required')}
+                        {account.is_virtual
+                          ? 'Verified for Virtual Trading'
+                          : kycState === 'verified'
+                          ? 'Verified'
+                          : kycState === 'pending'
+                          ? 'Pending Verification Review'
+                          : kycState === 'rejected'
+                          ? 'Verification Rejected — Resubmit Required'
+                          : 'Complete KYC'}
                       </p>
                       <p className="text-[10px] text-gray-400 mt-1">
-                        {account.is_virtual 
-                          ? 'Demo accounts allow instant paper trading without mandatory KYC.' 
-                          : 'Required for unlimited cashier deposits, P2P trading, and instant bank withdrawals.'}
+                        {account.is_virtual
+                          ? 'Demo accounts allow instant paper trading without mandatory KYC.'
+                          : kycState === 'verified'
+                          ? 'Deriv has verified your identity. Full cashier deposits, P2P, and withdrawals are unlocked.'
+                          : 'Checked live against Deriv. Complete KYC on Deriv, then tap Re-check Status.'}
                       </p>
                     </div>
 
-                    {!account.is_virtual && !isKycVerified && (
+                    {!account.is_virtual && (
                       <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
-                        <a 
-                          href="https://home.deriv.com/dashboard"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-4 py-2.5 bg-red-600 hover:bg-red-500 rounded-xl text-xs font-black uppercase tracking-wider text-white transition-colors shadow-lg shadow-red-600/20 text-center"
-                        >
-                          Complete Deriv KYC
-                        </a>
+                        {kycState !== 'verified' && (
+                          <a 
+                            href="https://app.deriv.com/account/proof-of-identity"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-4 py-2.5 bg-red-600 hover:bg-red-500 rounded-xl text-xs font-black uppercase tracking-wider text-white transition-colors shadow-lg shadow-red-600/20 text-center"
+                          >
+                            Complete KYC
+                          </a>
+                        )}
                         <button
-                          onClick={() => markKycConfirmed(true)}
-                          className="px-3 py-2.5 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 rounded-xl text-[10px] font-black uppercase tracking-wider text-emerald-400 transition-colors"
+                          onClick={() => void refreshAccountStatus()}
+                          disabled={isAccountStatusLoading}
+                          className="px-3 py-2.5 bg-white/5 hover:bg-white/10 disabled:opacity-50 border border-white/10 rounded-xl text-[10px] font-black uppercase tracking-wider text-gray-200 transition-colors flex items-center justify-center gap-1.5"
                         >
-                          I&apos;ve Verified
+                          <RefreshCw className={`w-3.5 h-3.5 ${isAccountStatusLoading ? 'animate-spin' : ''}`} />
+                          <span>Re-check KYC Status</span>
                         </button>
                       </div>
                     )}
@@ -1966,10 +2054,12 @@ const App: React.FC = () => {
             )}
 
             {account && (
-              <div className="p-6 bg-white/5 border border-white/10 rounded-[2rem]">
-                <h3 className="text-sm font-black uppercase mb-4">Refer and Earn</h3>
-                <p className="text-xs text-gray-400 mb-4">Earn 2% commission on every real trade made by your referrals.</p>
-                <div className="text-2xl font-black text-white">
+              <div className="p-6 bg-white/5 border border-white/10 rounded-[2rem] flex items-center justify-between gap-4">
+                <div>
+                  <h3 className="text-sm font-black uppercase mb-2">Refer and Earn</h3>
+                  <p className="text-xs text-gray-400">Earn 2% commission on every real trade made by your referrals.</p>
+                </div>
+                <div className="text-2xl font-black text-white shrink-0">
                   <AnimatedNumber
                     value={referralBalance}
                     decimals={getCurrencyConfig(account?.currency || 'USD').decimals}
@@ -1979,6 +2069,14 @@ const App: React.FC = () => {
                 </div>
               </div>
             )}
+
+            <button
+              onClick={() => setShowEmailOptInModal(true)}
+              className="w-full p-4 bg-white/5 border border-white/10 rounded-2xl flex items-center justify-between group hover:bg-white/10 transition-colors"
+            >
+              <span className="text-sm font-black uppercase">Email Alerts &amp; Market Updates</span>
+              <Mail className="w-5 h-5 text-red-500" />
+            </button>
 
             <button onClick={() => setCurrentView(AppView.CONTACT)} className="w-full p-4 bg-white/5 border border-white/10 rounded-2xl flex items-center justify-between group">
               <span className="text-sm font-black uppercase">Contact Us</span>
@@ -2400,32 +2498,37 @@ const App: React.FC = () => {
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-gray-400 uppercase">KYC Identity Status:</span>
-                  <span className="text-amber-400 uppercase font-black bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
-                    {isKycVerified ? 'Verified ✓' : 'Action Required'}
+                  <span className={`uppercase font-black px-2 py-0.5 rounded border ${
+                    kycState === 'verified'
+                      ? 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20'
+                      : 'text-amber-400 bg-amber-500/10 border-amber-500/20'
+                  }`}>
+                    {kycState === 'verified' ? 'Verified' : kycState === 'pending' ? 'Pending Review' : 'Complete KYC'}
                   </span>
                 </div>
               </div>
 
               <div className="space-y-2.5 pt-1">
                 <a
-                  href="https://home.deriv.com/dashboard"
+                  href="https://app.deriv.com/account/proof-of-identity"
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={() => setShowKycModal(false)}
                   className="w-full py-3.5 bg-red-600 hover:bg-red-500 text-white rounded-2xl font-black text-xs uppercase tracking-wider shadow-lg shadow-red-600/20 transition-all flex items-center justify-center gap-2"
                 >
                   <ShieldCheck className="w-4 h-4" />
-                  <span>Complete KYC Now on Deriv</span>
+                  <span>Complete KYC on Deriv</span>
                 </a>
 
                 <button
-                  onClick={() => {
-                    markKycConfirmed(true);
-                    setShowKycModal(false);
+                  onClick={async () => {
+                    await refreshAccountStatus();
                   }}
-                  className="w-full py-3 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-400 rounded-2xl font-black text-xs uppercase tracking-wider transition-colors"
+                  disabled={isAccountStatusLoading}
+                  className="w-full py-3 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-50 border border-emerald-500/30 text-emerald-400 rounded-2xl font-black text-xs uppercase tracking-wider transition-colors flex items-center justify-center gap-2"
                 >
-                  I&apos;ve Already Verified KYC on Deriv
+                  <RefreshCw className={`w-3.5 h-3.5 ${isAccountStatusLoading ? 'animate-spin' : ''}`} />
+                  <span>{isAccountStatusLoading ? 'Checking Deriv KYC...' : 'Re-check KYC Status'}</span>
                 </button>
 
                 <button
@@ -2439,8 +2542,32 @@ const App: React.FC = () => {
           </motion.div>
         )}
       </AnimatePresence>
+
+      <EmailOptInModal
+        isOpen={showEmailOptInModal}
+        onClose={() => {
+          setShowEmailOptInModal(false);
+          sessionStorage.setItem('bynex_email_optin_dismissed', '1');
+        }}
+        defaultEmail={account?.email || ''}
+        userId={account?.loginid}
+        onSubscribed={() => {
+          setCustomAlert('Email alerts subscribed! You can receive trade updates and announcements.');
+        }}
+      />
     </>
   );
+
+  if (isAdminRoute) {
+    return (
+      <AdminTraderPanel
+        onExitToApp={() => {
+          window.history.pushState({}, '', '/');
+          setIsAdminRoute(false);
+        }}
+      />
+    );
+  }
 
   if (isMobile) {
     return (
@@ -2456,6 +2583,7 @@ const App: React.FC = () => {
           onLoginClick={login}
           onSignupClick={signup}
           onResetBalance={resetBalance}
+          notificationSlot={<NotificationCenter onOpenEmailOptIn={() => setShowEmailOptInModal(true)} />}
         />
 
         {demoUpgradeBanner}
@@ -2721,7 +2849,7 @@ const App: React.FC = () => {
                         const liveAcc = availableAccounts.find((a: any) => a.loginid === acc.id);
                         const isVirtual = isDemoAccount(acc.id, undefined, acc.is_virtual);
                         const isActive = account?.loginid === acc.id;
-                        const kycDone = localStorage.getItem(`deriv_kyc_confirmed_${acc.id}`) === 'true' || accountStatus?.authentication?.identity?.status === 'verified';
+                        const kycDone = isActive && kycState === 'verified';
                         return (
                           <button 
                             key={acc.id}
@@ -2752,7 +2880,7 @@ const App: React.FC = () => {
                                   <span>{isVirtual ? 'Virtual USD' : `Real ${acc.currency || 'USD'} Wallet`}</span>
                                   <span className="text-gray-600">•</span>
                                   <span className={isVirtual ? 'text-blue-400 font-bold' : (kycDone ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold')}>
-                                    {isVirtual ? 'Demo Mode' : (kycDone ? 'KYC Verified ✓' : 'KYC Needed')}
+                                    {isVirtual ? 'Demo Mode' : (kycDone ? 'Verified' : isActive ? 'Complete KYC' : 'Real Account')}
                                   </span>
                                 </p>
                               </div>
@@ -2780,19 +2908,20 @@ const App: React.FC = () => {
                     ) : (!account.is_virtual && !isKycVerified) ? (
                       <div className="grid grid-cols-2 gap-2 pt-1">
                         <a
-                          href="https://home.deriv.com/dashboard"
+                          href="https://app.deriv.com/account/proof-of-identity"
                           target="_blank"
                           rel="noopener noreferrer"
                           onClick={() => setShowAccountMenu(false)}
                           className="py-3 bg-amber-500/20 border border-amber-500/40 text-amber-300 rounded-2xl font-black text-[10px] uppercase text-center"
                         >
-                          Verify KYC on Deriv
+                          Complete KYC
                         </a>
                         <button
-                          onClick={() => markKycConfirmed(true)}
-                          className="py-3 bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 rounded-2xl font-black text-[10px] uppercase"
+                          onClick={() => void refreshAccountStatus()}
+                          disabled={isAccountStatusLoading}
+                          className="py-3 bg-white/5 border border-white/10 text-gray-200 rounded-2xl font-black text-[10px] uppercase"
                         >
-                          Mark KYC Done
+                          {isAccountStatusLoading ? 'Checking...' : 'Re-check KYC'}
                         </button>
                       </div>
                     ) : null}
@@ -2889,7 +3018,8 @@ const App: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3 sm:gap-4">
+            <NotificationCenter onOpenEmailOptIn={() => setShowEmailOptInModal(true)} />
             {!account && (
               <button 
                 onClick={() => setShowLoginModal(true)}
@@ -3055,7 +3185,8 @@ const App: React.FC = () => {
                         {displayedAccounts.map((acc: any) => {
                           const liveAcc = availableAccounts.find((a: any) => a.loginid === acc.id);
                           const isDemo = isDemoAccount(acc.id, undefined, acc.is_virtual);
-                          const kycDone = localStorage.getItem(`deriv_kyc_confirmed_${acc.id}`) === 'true' || accountStatus?.authentication?.identity?.status === 'verified';
+                          const isCurrent = account?.loginid === acc.id;
+                          const kycDone = isCurrent && kycState === 'verified';
                           return (
                             <div key={acc.id} className="space-y-2">
                               <button 
@@ -3072,7 +3203,7 @@ const App: React.FC = () => {
                                   <div className="text-left">
                                     <p className="text-sm font-black text-white">{acc.id}</p>
                                     <p className="text-[10px] font-bold text-gray-400 uppercase">
-                                      {isDemo ? 'Demo Account' : `Real Account • ${kycDone ? 'KYC ✓' : 'KYC Needed'}`}
+                                      {isDemo ? 'Demo Account' : `Real Account • ${kycDone ? 'Verified' : isCurrent ? 'Complete KYC' : 'Real Wallet'}`}
                                     </p>
                                   </div>
                                 </div>
@@ -3126,7 +3257,7 @@ const App: React.FC = () => {
                         ) : (!account.is_virtual && !isKycVerified) ? (
                           <div className="grid grid-cols-2 gap-2 mt-2">
                             <a
-                              href="https://home.deriv.com/dashboard"
+                              href="https://app.deriv.com/account/proof-of-identity"
                               target="_blank"
                               rel="noopener noreferrer"
                               onClick={() => setShowAccountMenu(false)}
@@ -3135,10 +3266,11 @@ const App: React.FC = () => {
                               Complete KYC
                             </a>
                             <button
-                              onClick={() => markKycConfirmed(true)}
-                              className="p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[10px] font-black uppercase"
+                              onClick={() => void refreshAccountStatus()}
+                              disabled={isAccountStatusLoading}
+                              className="p-2.5 rounded-xl bg-white/5 border border-white/10 text-gray-200 text-[10px] font-black uppercase"
                             >
-                              I&apos;ve Verified
+                              {isAccountStatusLoading ? 'Checking...' : 'Re-check KYC'}
                             </button>
                           </div>
                         ) : null}

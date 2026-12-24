@@ -18,15 +18,29 @@ export enum AppView {
   CONTACT = 'CONTACT'
 }
 
+export type WithdrawalStatus =
+  | 'pending'
+  | 'payment_on_hold'
+  | 'payment_sent'
+  | 'payment_successful'
+  | 'payment_canceled'
+  | 'paid'
+  | 'rejected';
+
 export interface WithdrawalRequest {
   id: string;
   userId: string;
   amount: number;
+  currency?: string;
   method: string;
   details: string;
-  status: 'pending' | 'paid' | 'rejected';
+  walletNickname?: string | null;
+  status: WithdrawalStatus;
   timestamp: number;
-  rejectionReason?: string;
+  rejectionReason?: string | null;
+  statusNote?: string | null;
+  transactionId?: string | null;
+  updatedAt?: string;
 }
 
 export type TradeType = 'CALL' | 'PUT' | 'HIGHER' | 'LOWER' | 'TOUCH' | 'NOTOUCH' | 'ONETOUCH';

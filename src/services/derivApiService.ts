@@ -484,6 +484,77 @@ export const getPaymentAgentsRest = async (
   }
 };
 
+export interface PaymentAgentTransferResult {
+  status: 'complete' | 'pending' | 'dry_run_ok' | string;
+  transaction_id?: string | number | null;
+  request_id?: string;
+  client_id?: string;
+  amount?: string | number;
+  currency?: string;
+}
+
+/**
+ * Executes or dry-runs a Payment Agent transfer into a user's Deriv wallet
+ * via POST /payment-agents/v1/transfer (requires `payment` scope)
+ */
+export const paymentAgentTransferRest = async (
+  token: string,
+  params: {
+    to_nickname: string;
+    amount: number | string;
+    currency: string;
+    dry_run?: boolean;
+  }
+): Promise<PaymentAgentTransferResult> => {
+  try {
+    const response = await fetch(`${API_BASE_URL}/payment-agents/v1/transfer`, {
+      method: 'POST',
+      headers: getAuthHeaders(token, { includeContentType: true }),
+      body: JSON.stringify({
+        to_nickname: params.to_nickname.trim(),
+        amount: Number(params.amount),
+        currency: params.currency.toUpperCase(),
+        dry_run: Boolean(params.dry_run),
+      }),
+    });
+
+    if (!response.ok) {
+      throw await parseRestError(response, 'Failed to transfer to Deriv wallet');
+    }
+
+    const json = await response.json();
+    return (json?.data || json) as PaymentAgentTransferResult;
+  } catch (error: unknown) {
+    if (error instanceof DerivApiError) throw error;
+    throw new DerivApiError(error instanceof Error ? error.message : 'Network error transferring to Deriv wallet');
+  }
+};
+
+export const getPaymentAgentTransferStatusRest = async (
+  token: string,
+  requestId: string
+): Promise<PaymentAgentTransferResult> => {
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/payment-agents/v1/transfer/${encodeURIComponent(requestId.trim())}`,
+      {
+        method: 'GET',
+        headers: getAuthHeaders(token),
+      }
+    );
+
+    if (!response.ok) {
+      throw await parseRestError(response, 'Failed to check transfer status');
+    }
+
+    const json = await response.json();
+    return (json?.data || json) as PaymentAgentTransferResult;
+  } catch (error: unknown) {
+    if (error instanceof DerivApiError) throw error;
+    throw new DerivApiError(error instanceof Error ? error.message : 'Network error checking transfer status');
+  }
+};
+
 /**
  * Lists transactions for a specific wallet type using GET /wallet/v1/transactions/{wallet_type}
  * Uses `per_page` (100-1000) and sends only `page_cursor` when paginating.

@@ -20,7 +20,9 @@ import {
   CreditCard,
   ExternalLink,
   ArrowRightLeft,
-  KeyRound
+  KeyRound,
+  PlusCircle,
+  Loader2
 } from 'lucide-react';
 import { useDeriv } from '../hooks/useDeriv';
 import { Wallet, WalletTransaction, WalletTransactionsLinks } from '../src/services/derivApiService';
@@ -33,6 +35,7 @@ export const DerivWalletsView: React.FC<DerivWalletsViewProps> = ({ setCustomAle
   const { 
     account, 
     availableAccounts,
+    availableCurrencies,
     wallets, 
     walletTransactions, 
     isWalletsLoading, 
@@ -43,8 +46,12 @@ export const DerivWalletsView: React.FC<DerivWalletsViewProps> = ({ setCustomAle
     fetchWalletTransactions,
     authorizePaymentScope,
     executePlatformTransfer,
-    clearTransferStatus
+    clearTransferStatus,
+    addDerivWallet
   } = useDeriv();
+
+  const [addingCurrency, setAddingCurrency] = useState<string | null>(null);
+  const [addWalletFeedback, setAddWalletFeedback] = useState<{ success: boolean; message: string } | null>(null);
 
   const [transferAccountId, setTransferAccountId] = useState<string>('');
   const [transferDirection, setTransferDirection] = useState<'from_wallet' | 'to_wallet'>('from_wallet');
@@ -52,6 +59,35 @@ export const DerivWalletsView: React.FC<DerivWalletsViewProps> = ({ setCustomAle
   const [transferCurrency, setTransferCurrency] = useState<string>('USD');
 
   const realAccounts = availableAccounts.filter(a => !a.is_virtual);
+
+  const existingRealCurrencies = new Set<string>([
+    ...realAccounts.map(a => a.currency.toUpperCase()),
+    ...wallets.flatMap(w => Object.keys(w.balances || {}).map(c => c.toUpperCase())),
+  ]);
+
+  const walletCatalogCurrencies = Array.from(new Set([
+    ...availableCurrencies,
+    'USD', 'EUR', 'GBP', 'AUD', 'BTC', 'ETH', 'LTC', 'eUSDT', 'tUSDT', 'USDC', 'XRP'
+  ]));
+
+  const handleAddWalletCurrency = async (currency: string) => {
+    setAddWalletFeedback(null);
+    setAddingCurrency(currency);
+    try {
+      await addDerivWallet(currency);
+      const msg = `${currency} wallet/account added to your Deriv profile!`;
+      setAddWalletFeedback({ success: true, message: msg });
+      if (setCustomAlert) setCustomAlert(msg);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : `Unable to add ${currency} wallet via API`;
+      setAddWalletFeedback({
+        success: false,
+        message: `${msg}. If your country/tier requires completing wallet setup in Deriv Cashier, use the Deriv Wallet Portal button below.`,
+      });
+    } finally {
+      setAddingCurrency(null);
+    }
+  };
 
   const [conversionCurrency, setConversionCurrency] = useState<string>('USD');
   const [selectedWalletType, setSelectedWalletType] = useState<string>('main');
@@ -198,6 +234,77 @@ export const DerivWalletsView: React.FC<DerivWalletsViewProps> = ({ setCustomAle
               </p>
             </div>
           </div>
+
+          {/* Add Available Deriv Wallets Panel */}
+          {account && (
+            <div className="bg-[#141922] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                    <PlusCircle className="w-4 h-4 text-emerald-400" />
+                    Add Available Deriv Currency Wallets
+                  </h4>
+                  <p className="text-[11px] text-gray-400 mt-0.5">
+                    Create additional fiat or crypto wallets available on your Deriv account profile.
+                  </p>
+                </div>
+                <a
+                  href="https://home.deriv.com/dashboard"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-1.5 bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl text-[11px] font-bold text-gray-200 flex items-center gap-1.5 w-fit shrink-0"
+                >
+                  <span>Deriv Wallet Portal</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2">
+                {walletCatalogCurrencies.map((currency) => {
+                  const upper = currency.toUpperCase();
+                  const alreadyAdded = existingRealCurrencies.has(upper);
+                  const isBusy = addingCurrency === currency;
+                  return (
+                    <button
+                      key={currency}
+                      type="button"
+                      disabled={alreadyAdded || Boolean(addingCurrency)}
+                      onClick={() => void handleAddWalletCurrency(currency)}
+                      className={`p-2.5 rounded-xl border text-left transition-all flex items-center justify-between gap-2 ${
+                        alreadyAdded
+                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300 cursor-default'
+                          : 'bg-[#0b0e14] border-white/10 hover:border-emerald-500/50 text-white hover:bg-white/5 disabled:opacity-50'
+                      }`}
+                    >
+                      <div>
+                        <span className="text-xs font-mono font-bold block">{currency}</span>
+                        <span className="text-[10px] text-gray-400">
+                          {alreadyAdded ? 'Active' : isBusy ? 'Adding...' : 'Add Wallet'}
+                        </span>
+                      </div>
+                      {isBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 text-emerald-400 animate-spin shrink-0" />
+                      ) : alreadyAdded ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      ) : (
+                        <PlusCircle className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {addWalletFeedback && (
+                <div className={`text-xs font-semibold px-3 py-2 rounded-xl border ${
+                  addWalletFeedback.success
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                    : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                }`}>
+                  {addWalletFeedback.message}
+                </div>
+              )}
+            </div>
+          )}
 
           {walletsError && (
             <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
