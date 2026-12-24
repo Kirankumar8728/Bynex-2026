@@ -3,7 +3,7 @@
 // Centralized authentication logic for Deriv OAuth and Firebase
 // ============================================================================
 
-import { getRedirectUri, generateAuthUrl, exchangeCodeForToken, buildScopeWithPayment, buildScopeWithAdmin } from './derivApiService';
+import { getRedirectUri, generateAuthUrl, exchangeCodeForToken, buildScopeWithPayment } from './derivApiService';
 
 // -- Type Definitions --
 export interface DerivAuthState {
@@ -225,10 +225,6 @@ export const initiateOAuthFlow = async (action: 'login' | 'signup', scopeOverrid
 
 export const initiatePaymentScopeAuth = async () => {
   return initiateOAuthFlow('login', buildScopeWithPayment());
-};
-
-export const initiateKycScopeAuth = async () => {
-  return initiateOAuthFlow('login', buildScopeWithAdmin());
 };
 
 export const handleOAuthCallback = async (

@@ -38,12 +38,18 @@ export class MessageRouter {
     this.globalHandlers.delete(handler);
   }
 
-  public routeMessage(messageStr: string) {
+  public routeMessage(messageOrData: string | Record<string, any>) {
     let data: any;
-    try {
-      data = JSON.parse(messageStr);
-    } catch (e) {
-      console.error('[MessageRouter] Failed to parse message:', e);
+    if (typeof messageOrData === 'string') {
+      try {
+        data = JSON.parse(messageOrData);
+      } catch (e) {
+        console.error('[MessageRouter] Failed to parse message:', e);
+        return;
+      }
+    } else if (messageOrData && typeof messageOrData === 'object') {
+      data = messageOrData;
+    } else {
       return;
     }
 

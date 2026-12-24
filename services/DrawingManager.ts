@@ -24,15 +24,63 @@ export class DrawingManager {
   private modeListeners: Set<(mode: string | null) => void> = new Set();
 
   private constructor() {
-    // Load from local storage if available
+    // Load and validate from local storage if available
     try {
       const saved = localStorage.getItem('bynex_drawings');
       if (saved) {
-        this.drawings = JSON.parse(saved);
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          const sanitized = this.sanitizeDrawings(parsed);
+          this.drawings = sanitized;
+          if (sanitized.length !== parsed.length) {
+            localStorage.setItem('bynex_drawings', JSON.stringify(sanitized));
+          }
+        }
       }
     } catch (e) {
       console.error('Failed to load drawings:', e);
     }
+  }
+
+  private getMinPointsForType(type: string): number {
+    switch (type) {
+      case 'triangle':
+      case 'priceChannelLine':
+      case 'parallelStraightLine':
+        return 3;
+      case 'segment':
+      case 'rayLine':
+      case 'arrow':
+      case 'rectangle':
+      case 'circle':
+      case 'fibonacci':
+      case 'fibonacciLine':
+      case 'arc':
+      case 'brush':
+      case 'highlighter':
+        return 2;
+      default:
+        return 1;
+    }
+  }
+
+  private sanitizeDrawings(items: any[]): Drawing[] {
+    return items.filter((d): d is Drawing => {
+      if (!d || typeof d !== 'object' || typeof d.id !== 'string' || typeof d.type !== 'string') {
+        return false;
+      }
+      if (!Array.isArray(d.points) || d.points.length < this.getMinPointsForType(d.type)) {
+        return false;
+      }
+      return d.points.every(
+        (p: any) =>
+          p &&
+          typeof p === 'object' &&
+          typeof p.value === 'number' &&
+          Number.isFinite(p.value) &&
+          (p.timestamp !== undefined || p.dataIndex !== undefined)
+      );
+    });
   }
 
   public static getInstance(): DrawingManager {
@@ -45,6 +93,12 @@ export class DrawingManager {
   public setChart(chart: Chart) {
     this.chart = chart;
     this.syncToChart();
+  }
+
+  public clearChart(chart?: Chart | null) {
+    if (!chart || this.chart === chart) {
+      this.chart = null;
+    }
   }
 
   public getDrawingMode(): string | null {
@@ -283,6 +337,7 @@ export class DrawingManager {
 
   private syncToChart() {
     if (!this.chart) return;
+    this.drawings = this.sanitizeDrawings(this.drawings);
     // First remove all existing drawings from chart to prevent duplicates or incorrect order rendering
     this.drawings.forEach(d => {
       try {
@@ -299,6 +354,7 @@ export class DrawingManager {
           visible: d.visible,
           styles: d.styles,
           points: d.points,
+          extendData: d.type === 'text' ? (d.styles?.text?.content || d.label) : undefined,
         });
       } catch (e) {
         console.error(`Failed to load drawing ${d.id} on chart:`, e);

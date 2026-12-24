@@ -221,8 +221,9 @@ const App: React.FC = () => {
 
   useEffect(() => {
     const urlParams = new URLSearchParams(window.location.search);
-    const referralCode = urlParams.get('startapp') || urlParams.get('ref') || urlParams.get('referrer') || urlParams.get('affiliate');
-    const utmSource = urlParams.get('utm_source') || urlParams.get('source') || (referralCode ? 'referral_link' : 'direct');
+    const rawRef = urlParams.get('startapp') || urlParams.get('ref') || urlParams.get('referrer') || urlParams.get('affiliate');
+    const referralCode = rawRef ? rawRef.trim() : '';
+    const utmSource = (urlParams.get('utm_source') || urlParams.get('source') || (referralCode ? 'referral_link' : 'direct')).trim();
     if (referralCode) {
       localStorage.setItem('referral_code', referralCode);
       localStorage.setItem('desi_ref', referralCode);
@@ -238,7 +239,9 @@ const App: React.FC = () => {
             source: utmSource,
             landingPath: window.location.pathname,
           }),
-        }).catch(() => {});
+        }).catch(() => {
+          sessionStorage.removeItem(sessionKey);
+        });
       }
     }
   }, []);
@@ -448,12 +451,34 @@ const App: React.FC = () => {
     return type?.replace('_', ' ');
   }, []);
 
-  const manualTradeIds = useRef<Set<number>>(new Set());
+  const manualTradeIds = useRef<Set<number>>((() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('bynex_manual_trades') || '[]');
+      if (Array.isArray(saved)) {
+        return new Set(saved.map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0));
+      }
+    } catch {
+      // ignore invalid stored manual trades
+    }
+    return new Set<number>();
+  })());
+
+  const persistManualTradeIds = useCallback(() => {
+    try {
+      localStorage.setItem(
+        'bynex_manual_trades',
+        JSON.stringify(Array.from(manualTradeIds.current).slice(-100))
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
 
   const handleTradeExecuted = useCallback((trade: any) => {
     if (account && trade.contract_id) {
       if (trade.isManual) {
         manualTradeIds.current.add(Number(trade.contract_id));
+        persistManualTradeIds();
       }
       
       if (account.is_virtual) {
@@ -467,7 +492,7 @@ const App: React.FC = () => {
         });
       }
     }
-  }, [account]);
+  }, [account, persistManualTradeIds]);
 
   const handleTradeClosed = useCallback(async (contract: Record<string, unknown>) => {
     if (account && !account.is_virtual && contract.contract_id && (contract.profit !== undefined || contract.buy_price !== undefined)) {
@@ -478,6 +503,9 @@ const App: React.FC = () => {
         }
         return;
       }
+
+      const rawStoredRef = localStorage.getItem('desi_ref') || localStorage.getItem('referral_code');
+      const storedRef = rawStoredRef ? rawStoredRef.trim() : null;
 
       try {
         const res = await fetch('/api/process-trade', {
@@ -491,13 +519,14 @@ const App: React.FC = () => {
             profit: parseFloat(String(contract.profit || 0)),
             buyPrice: parseFloat(String(contract.buy_price || contract.amount || contract.payout || 0)),
             appId: NEW_APP_ID.toString(),
-            referrerId: localStorage.getItem('desi_ref') || localStorage.getItem('referral_code')
+            referrerId: storedRef || undefined
           })
         });
         const data = await res.json();
         if (data.success) {
           // Remove from manual set after successful processing
           manualTradeIds.current.delete(Number(contract.contract_id));
+          persistManualTradeIds();
           
           // Fetch updated balance and total referrals from server after successful trade recording
           const balRes = await fetch(`/api/referral-balance/${account.loginid}`);
@@ -511,7 +540,7 @@ const App: React.FC = () => {
         console.error("Failed to record trade:", err);
       }
     }
-  }, [account]);
+  }, [account, persistManualTradeIds]);
 
   const [hasSentWelcome, setHasSentWelcome] = useState(false);
 
@@ -564,25 +593,47 @@ const App: React.FC = () => {
     if (account?.loginid) {
       void fetchUserReferralDashboard(account.loginid);
 
-      const storedRef = localStorage.getItem('desi_ref') || localStorage.getItem('referral_code');
-      if (storedRef && storedRef !== account.loginid) {
-        const signupKey = `ref_signup_logged_${account.loginid}`;
-        if (!localStorage.getItem(signupKey)) {
-          localStorage.setItem(signupKey, '1');
-          fetch('/api/referrals/track', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              eventType: 'signup',
-              referrerId: storedRef,
-              referredUserId: account.loginid,
-              source: 'oauth_login',
-            }),
-          }).catch(() => {});
+      const rawRef = localStorage.getItem('desi_ref') || localStorage.getItem('referral_code');
+      const storedRef = rawRef ? rawRef.trim() : '';
+      if (storedRef) {
+        const allOwnIds = new Set<string>();
+        allOwnIds.add(account.loginid);
+        if (Array.isArray(availableAccounts)) {
+          availableAccounts.forEach((acc) => {
+            if (acc?.loginid) allOwnIds.add(acc.loginid);
+          });
+        }
+
+        // Block self-referrals across both Demo and Real accounts belonging to the same user
+        if (!allOwnIds.has(storedRef)) {
+          allOwnIds.forEach((loginId) => {
+            const signupKey = `ref_signup_logged_${loginId}`;
+            if (!localStorage.getItem(signupKey)) {
+              localStorage.setItem(signupKey, '1');
+              fetch('/api/referrals/track', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  eventType: 'signup',
+                  referrerId: storedRef,
+                  referredUserId: loginId,
+                  source: 'oauth_login',
+                }),
+              })
+                .then((res) => {
+                  if (!res.ok) {
+                    localStorage.removeItem(signupKey);
+                  }
+                })
+                .catch(() => {
+                  localStorage.removeItem(signupKey);
+                });
+            }
+          });
         }
       }
     }
-  }, [account?.loginid, fetchUserReferralDashboard]);
+  }, [account?.loginid, availableAccounts, fetchUserReferralDashboard]);
 
   // Refresh user referral analytics when visiting Refer & Earn
   useEffect(() => {
@@ -2442,7 +2493,7 @@ const App: React.FC = () => {
               
               <section>
                 <h4 className="text-white font-bold uppercase mb-2">5. Real Account &amp; KYC Verification</h4>
-                <p>Complete KYC (Proof of Identity &amp; Address) directly via Deriv API inside Profile &amp; Account Settings to unlock full cashier deposits, P2P, and instant withdrawals.</p>
+                <p>Track your live Proof of Identity &amp; Address status from Profile &amp; Account Settings and complete official Deriv verification on Deriv&apos;s secure portal to unlock full cashier deposits, P2P, and withdrawals.</p>
               </section>
             </div>
             

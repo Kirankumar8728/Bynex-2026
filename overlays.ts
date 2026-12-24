@@ -504,11 +504,13 @@ export const registerCustomOverlays = () => {
   // Freehand Brush Overlay
   registerOverlay({
     name: 'brush',
-    totalStep: 999,
+    totalStep: 2,
     needDefaultPointFigure: false,
     needDefaultXAxisFigure: false,
     needDefaultYAxisFigure: false,
     createPointFigures: ({ coordinates, overlay }) => {
+      const color = (overlay as any).styles?.line?.color || '#ef4444';
+      const size = (overlay as any).styles?.line?.size || 2;
       if (coordinates.length > 1) {
         return [
           {
@@ -517,8 +519,24 @@ export const registerCustomOverlays = () => {
               coordinates: coordinates
             },
             style: {
-              color: (overlay as any).styles?.line?.color || '#ef4444',
-              size: (overlay as any).styles?.line?.size || 2
+              color,
+              size
+            }
+          }
+        ];
+      }
+      if (coordinates.length === 1) {
+        return [
+          {
+            type: 'circle',
+            attrs: {
+              x: coordinates[0].x,
+              y: coordinates[0].y,
+              r: Math.max(1.5, size / 2)
+            },
+            style: {
+              style: 'fill',
+              color
             }
           }
         ];
@@ -530,11 +548,13 @@ export const registerCustomOverlays = () => {
   // Highlighter Overlay
   registerOverlay({
     name: 'highlighter',
-    totalStep: 999,
+    totalStep: 2,
     needDefaultPointFigure: false,
     needDefaultXAxisFigure: false,
     needDefaultYAxisFigure: false,
     createPointFigures: ({ coordinates, overlay }) => {
+      const color = (overlay as any).styles?.line?.color || 'rgba(239, 68, 68, 0.35)';
+      const size = (overlay as any).styles?.line?.size || 10;
       if (coordinates.length > 1) {
         return [
           {
@@ -543,8 +563,24 @@ export const registerCustomOverlays = () => {
               coordinates: coordinates
             },
             style: {
-              color: (overlay as any).styles?.line?.color || 'rgba(239, 68, 68, 0.35)',
-              size: (overlay as any).styles?.line?.size || 10
+              color,
+              size
+            }
+          }
+        ];
+      }
+      if (coordinates.length === 1) {
+        return [
+          {
+            type: 'circle',
+            attrs: {
+              x: coordinates[0].x,
+              y: coordinates[0].y,
+              r: Math.max(3, size / 2)
+            },
+            style: {
+              style: 'fill',
+              color
             }
           }
         ];

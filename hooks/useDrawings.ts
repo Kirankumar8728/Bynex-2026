@@ -1,5 +1,5 @@
 // useDrawings.ts
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { DrawingManager, Drawing } from '../services/DrawingManager';
 
 export const useDrawings = () => {
@@ -30,81 +30,81 @@ export const useDrawings = () => {
     };
   }, []);
 
-  const setDrawingMode = (mode: string | null) => {
+  const setDrawingMode = useCallback((mode: string | null) => {
     DrawingManager.getInstance().setDrawingMode(mode);
-  };
+  }, []);
 
-  const addDrawing = (drawing: Omit<Drawing, 'id'>) => {
+  const addDrawing = useCallback((drawing: Omit<Drawing, 'id'>) => {
     return DrawingManager.getInstance().addDrawing(drawing);
-  };
+  }, []);
 
-  const removeDrawing = (id: string) => {
+  const removeDrawing = useCallback((id: string) => {
     DrawingManager.getInstance().removeDrawing(id);
-  };
+  }, []);
 
-  const updateDrawing = (id: string, updates: Partial<Drawing>) => {
+  const updateDrawing = useCallback((id: string, updates: Partial<Drawing>) => {
     DrawingManager.getInstance().updateDrawing(id, updates);
-  };
+  }, []);
 
-  const selectDrawing = (id: string | null) => {
+  const selectDrawing = useCallback((id: string | null) => {
     DrawingManager.getInstance().selectDrawing(id);
-  };
+  }, []);
 
-  const toggleLock = (id: string) => {
+  const toggleLock = useCallback((id: string) => {
     DrawingManager.getInstance().toggleLock(id);
-  };
+  }, []);
 
-  const toggleVisibility = (id: string) => {
+  const toggleVisibility = useCallback((id: string) => {
     DrawingManager.getInstance().toggleVisibility(id);
-  };
+  }, []);
 
-  const duplicateDrawing = (id: string) => {
+  const duplicateDrawing = useCallback((id: string) => {
     DrawingManager.getInstance().duplicateDrawing(id);
-  };
+  }, []);
 
-  const copyDrawing = (id: string) => {
+  const copyDrawing = useCallback((id: string) => {
     DrawingManager.getInstance().copy(id);
-  };
+  }, []);
 
-  const pasteDrawing = () => {
+  const pasteDrawing = useCallback(() => {
     DrawingManager.getInstance().paste();
-  };
+  }, []);
 
-  const clearAll = () => {
+  const clearAll = useCallback(() => {
     DrawingManager.getInstance().clearAll();
-  };
+  }, []);
 
-  const lockAll = () => {
+  const lockAll = useCallback(() => {
     DrawingManager.getInstance().lockAll();
-  };
+  }, []);
 
-  const unlockAll = () => {
+  const unlockAll = useCallback(() => {
     DrawingManager.getInstance().unlockAll();
-  };
+  }, []);
 
-  const hideAll = () => {
+  const hideAll = useCallback(() => {
     DrawingManager.getInstance().hideAll();
-  };
+  }, []);
 
-  const showAll = () => {
+  const showAll = useCallback(() => {
     DrawingManager.getInstance().showAll();
-  };
+  }, []);
 
-  const undo = () => {
+  const undo = useCallback(() => {
     DrawingManager.getInstance().undo();
-  };
+  }, []);
 
-  const redo = () => {
+  const redo = useCallback(() => {
     DrawingManager.getInstance().redo();
-  };
+  }, []);
 
-  const moveUp = (id: string) => {
+  const moveUp = useCallback((id: string) => {
     DrawingManager.getInstance().moveUp(id);
-  };
+  }, []);
 
-  const moveDown = (id: string) => {
+  const moveDown = useCallback((id: string) => {
     DrawingManager.getInstance().moveDown(id);
-  };
+  }, []);
 
   return {
     drawings,

@@ -117,7 +117,9 @@ const TradingChart: React.FC<TradingChartProps> = ({
     clearAll: clearAllDrawings,
     toggleLock,
     toggleVisibility: toggleDrawingVisibility,
-    removeDrawing
+    removeDrawing,
+    undo,
+    redo
   } = useDrawings();
 
   const {
@@ -355,7 +357,9 @@ const TradingChart: React.FC<TradingChartProps> = ({
           resizeObserver.disconnect();
         }
         if (chartContainerRef.current) {
+          DrawingManager.getInstance().clearChart(chartRef.current);
           dispose(chartContainerRef.current);
+          chartRef.current = null;
         }
       };
     } catch (e) {
@@ -406,18 +410,42 @@ const TradingChart: React.FC<TradingChartProps> = ({
   const activePendingOverlayIdRef = useRef<string | null>(null);
   const previewOverlayIdRef = useRef<string | null>(null);
   const lastTouchEndTimeRef = useRef<number>(0);
+  const setDrawingModeRef = useRef(setDrawingMode);
+  const undoRef = useRef(undo);
+  const redoRef = useRef(redo);
 
-  // Handle Escape key to cancel/release active drawing tool
   useEffect(() => {
-    if (!drawingMode || drawingMode === 'cursor') return;
+    setDrawingModeRef.current = setDrawingMode;
+    undoRef.current = undo;
+    redoRef.current = redo;
+  }, [setDrawingMode, undo, redo]);
+
+  // Handle Escape, Ctrl+Z (Undo), and Ctrl+Y / Cmd+Shift+Z (Redo) drawing shortcuts
+  useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setDrawingMode(null);
+      const target = e.target as HTMLElement | null;
+      const isTyping = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+      if (isTyping) return;
+
+      if (e.key === 'Escape' && drawingMode && drawingMode !== 'cursor') {
+        setDrawingModeRef.current(null);
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey) {
+        const key = e.key.toLowerCase();
+        if (key === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          undoRef.current();
+        } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+          e.preventDefault();
+          redoRef.current();
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [drawingMode, setDrawingMode]);
+  }, [drawingMode]);
 
   // Handle Dynamic Overlays + Press-Drag-Release & Click-Move-Click Drawing Tools
   useEffect(() => {
@@ -475,7 +503,7 @@ const TradingChart: React.FC<TradingChartProps> = ({
     }
 
     const oneStepTools = new Set(['horizontal', 'vertical', 'text']);
-    const threeStepTools = new Set(['triangle', 'priceChannel']);
+    const threeStepTools = new Set(['triangle', 'priceChannel', 'parallelLine']);
     let completedByCurrentSession = false;
 
     const convertPixelToPoint = (clientX: number, clientY: number) => {
@@ -483,7 +511,12 @@ const TradingChart: React.FC<TradingChartProps> = ({
       const x = Math.max(0, Math.min(rect.width, clientX - rect.left));
       const y = Math.max(0, Math.min(rect.height, clientY - rect.top));
       const coord = (chart as any).convertFromPixel({ x, y }, { paneId: 'candle_pane' }) as any;
-      if (coord && coord.value !== undefined) {
+      if (
+        coord &&
+        typeof coord.value === 'number' &&
+        Number.isFinite(coord.value) &&
+        (coord.timestamp !== undefined || coord.dataIndex !== undefined)
+      ) {
         return {
           timestamp: coord.timestamp,
           dataIndex: coord.dataIndex,
@@ -507,7 +540,7 @@ const TradingChart: React.FC<TradingChartProps> = ({
           };
           return [p1, p2, p3];
         }
-        // priceChannel: two parallel trendline points + 3rd offset channel point
+        // priceChannel & parallelLine: two primary trendline points + 3rd parallel channel offset point
         const offsetVal = Math.abs((p2.value ?? 0) - (p1.value ?? 0)) * 0.35 || Math.max(0.01, Math.abs(p1.value ?? 1) * 0.002);
         const p3 = {
           timestamp: p1.timestamp,
@@ -526,7 +559,7 @@ const TradingChart: React.FC<TradingChartProps> = ({
       if (klineOverlay === 'text') {
         setPendingTextOverlay({ name: 'text', points, styles });
         setTextNoteInput('Text Note');
-        setDrawingMode(null);
+        setDrawingModeRef.current(null);
         return;
       }
 
@@ -538,7 +571,7 @@ const TradingChart: React.FC<TradingChartProps> = ({
         points,
         styles,
       });
-      setDrawingMode(null);
+      setDrawingModeRef.current(null);
     };
 
     // Start standard KLineChart interactive overlay for Click-Move-Click & 1-tap tools
@@ -748,7 +781,7 @@ const TradingChart: React.FC<TradingChartProps> = ({
       container.style.cursor = '';
       container.style.touchAction = '';
     };
-  }, [drawingMode, setDrawingMode]);
+  }, [drawingMode]);
 
   // Handle freehand Brush, Highlighter, and Eraser tools with global pointer release
   useEffect(() => {
@@ -922,7 +955,7 @@ const TradingChart: React.FC<TradingChartProps> = ({
       if (drawingMode === 'eraser') {
         if (eraserPressed) {
           eraserPressed = false;
-          setDrawingMode(null);
+          setDrawingModeRef.current(null);
         }
         return;
       }
@@ -958,7 +991,7 @@ const TradingChart: React.FC<TradingChartProps> = ({
       }
 
       brushPointsRef.current = [];
-      setDrawingMode(null);
+      setDrawingModeRef.current(null);
     };
 
     const handleCaptureMouseDown = (e: MouseEvent) => {
@@ -1039,7 +1072,7 @@ const TradingChart: React.FC<TradingChartProps> = ({
         tempBrushOverlayIdRef.current = null;
       }
     };
-  }, [drawingMode, setDrawingMode]);
+  }, [drawingMode]);
 
   // Handle Barrier overlay displaying
   useEffect(() => {

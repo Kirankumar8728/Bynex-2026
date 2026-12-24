@@ -522,10 +522,6 @@ export class UnifiedDatabase {
     }
 
     const tradeKey = `${input.userId}:${input.contractId}`;
-    const commissionTargetId =
-      input.referrerId && input.referrerId !== input.userId
-        ? input.referrerId
-        : input.userId;
     const stakeAmount = Number(input.buyPrice || Math.abs(Number(input.profit)) || 0);
     if (!Number.isFinite(stakeAmount) || stakeAmount <= 0) {
       throw new Error('Invalid trade stake amount');
@@ -549,6 +545,32 @@ export class UnifiedDatabase {
         throw err;
       }
 
+      // Resolve permanently tagged referrer if client didn't retain localStorage referrerId
+      let effectiveReferrerId =
+        input.referrerId && input.referrerId.trim() && input.referrerId.trim() !== input.userId
+          ? input.referrerId.trim()
+          : null;
+
+      if (!effectiveReferrerId) {
+        const [linkedRows] = await conn.execute<RowDataPacket[]>(
+          'SELECT referrer_id FROM referral_links WHERE referred_user_id = ? LIMIT 1',
+          [input.userId]
+        );
+        if (linkedRows.length > 0 && linkedRows[0].referrer_id && String(linkedRows[0].referrer_id) !== input.userId) {
+          effectiveReferrerId = String(linkedRows[0].referrer_id);
+        } else {
+          const [evtRows] = await conn.execute<RowDataPacket[]>(
+            'SELECT referrer_id FROM referral_events WHERE event_type = ? AND referred_user_id = ? ORDER BY created_at ASC LIMIT 1',
+            ['signup', input.userId]
+          );
+          if (evtRows.length > 0 && evtRows[0].referrer_id && String(evtRows[0].referrer_id) !== input.userId) {
+            effectiveReferrerId = String(evtRows[0].referrer_id);
+          }
+        }
+      }
+
+      const commissionTargetId = effectiveReferrerId || input.userId;
+
       await conn.execute(
         `INSERT INTO referral_trades
          (trade_key, user_id, contract_id, buy_price, profit, commission, referrer_id, awarded_to, created_at)
@@ -560,23 +582,23 @@ export class UnifiedDatabase {
           Number(input.buyPrice || 0),
           Number(input.profit || 0),
           commission,
-          input.referrerId,
+          effectiveReferrerId,
           commissionTargetId,
           nowIso,
         ]
       );
 
       let addedReferral = 0;
-      if (input.referrerId && input.referrerId !== input.userId) {
-        const refKey = `${input.referrerId}:${input.userId}`;
+      if (effectiveReferrerId && effectiveReferrerId !== input.userId) {
+        const refKey = `${effectiveReferrerId}:${input.userId}`;
         const [refRows] = await conn.execute<RowDataPacket[]>(
-          'SELECT ref_key FROM referral_links WHERE ref_key = ? LIMIT 1',
-          [refKey]
+          'SELECT ref_key FROM referral_links WHERE referred_user_id = ? LIMIT 1',
+          [input.userId]
         );
         if (refRows.length === 0) {
           await conn.execute(
             'INSERT INTO referral_links (ref_key, referrer_id, referred_user_id, first_traded_at) VALUES (?, ?, ?, ?)',
-            [refKey, input.referrerId, input.userId, nowIso]
+            [refKey, effectiveReferrerId, input.userId, nowIso]
           );
           addedReferral = 1;
         }
@@ -632,10 +654,14 @@ export class UnifiedDatabase {
     try {
       if (record.eventType === 'signup' && record.referredUserId && record.referrerId !== record.referredUserId) {
         const refKey = `${record.referrerId}:${record.referredUserId}`;
+        // First-referrer-wins: keep permanent attribution per referred_user_id
         const [refRows] = await this.pool.execute<RowDataPacket[]>(
-          'SELECT ref_key FROM referral_links WHERE ref_key = ? LIMIT 1',
-          [refKey]
+          'SELECT referrer_id FROM referral_links WHERE referred_user_id = ? LIMIT 1',
+          [record.referredUserId]
         );
+        const authoritativeReferrer = refRows.length > 0 ? String(refRows[0].referrer_id) : record.referrerId;
+        record.referrerId = authoritativeReferrer;
+
         if (refRows.length === 0) {
           await this.pool.execute(
             'INSERT INTO referral_links (ref_key, referrer_id, referred_user_id, first_traded_at) VALUES (?, ?, ?, ?)',
@@ -650,8 +676,8 @@ export class UnifiedDatabase {
         }
 
         const [existingEvt] = await this.pool.execute<RowDataPacket[]>(
-          'SELECT id FROM referral_events WHERE event_type = ? AND referrer_id = ? AND referred_user_id = ? LIMIT 1',
-          ['signup', record.referrerId, record.referredUserId]
+          'SELECT id FROM referral_events WHERE event_type = ? AND referred_user_id = ? LIMIT 1',
+          ['signup', record.referredUserId]
         );
         if (existingEvt.length > 0) {
           return record;

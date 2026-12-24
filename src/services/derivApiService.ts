@@ -47,14 +47,6 @@ export const buildScopeWithPayment = (baseScope: string = OAUTH_SCOPE): string =
   return tokens.join(' ');
 };
 
-export const buildScopeWithAdmin = (baseScope: string = OAUTH_SCOPE): string => {
-  const tokens = baseScope.split(/\s+/).filter(Boolean);
-  if (!tokens.includes('admin')) {
-    tokens.push('admin');
-  }
-  return tokens.join(' ');
-};
-
 /**
  * Strictly validates that an external or API-supplied URL uses HTTPS protocol.
  */

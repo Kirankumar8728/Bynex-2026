@@ -28,7 +28,6 @@ import {
   getInMemoryToken,
   clearInMemoryToken,
   initiatePaymentScopeAuth,
-  initiateKycScopeAuth,
 } from '../src/services/authService';
 import {
   MAX_KYC_FILE_BYTES,
@@ -38,6 +37,7 @@ import {
   buildDerivBinaryUploadFrames,
 } from '../src/services/derivDocumentUploader';
 import { ProposalEngine } from '../services/ProposalEngine';
+import { MessageRouter } from '../services/MessageRouter';
 
 // ============================================================================
 // Utility / Helpers
@@ -355,6 +355,7 @@ const useProvideDeriv = () => {
       } catch {
         return;
       }
+      MessageRouter.getInstance().routeMessage(data);
       if (data.error) {
         console.warn('[Deriv WS] Notice:', data.error?.message || data.error);
         if (data.msg_type === 'proposal') {
@@ -504,7 +505,6 @@ const useProvideDeriv = () => {
         socket.send(JSON.stringify({ transaction: 1, subscribe: 1, req_id: nextReqId() }));
         setIsAccountStatusLoading(true);
         socket.send(JSON.stringify({ get_account_status: 1, req_id: nextReqId() }));
-        socket.send(JSON.stringify({ kyc_auth_status: 1, req_id: nextReqId() }));
         requestProfitTable({ force: true, showLoading: false });
         requestStatement(50, true);
         socket.send(JSON.stringify({ proposal_open_contract: 1, subscribe: 1, req_id: nextReqId() }));
@@ -531,6 +531,7 @@ const useProvideDeriv = () => {
         if (import.meta.env.DEV) {
           console.log('[DEBUG AUTH] Received:', data.msg_type, data);
         }
+        MessageRouter.getInstance().routeMessage(data);
 
         const responseReqId = typeof data.req_id === 'number' ? data.req_id : Number(data.req_id);
         if (responseReqId && pendingDocUploadRef.current.has(responseReqId)) {
@@ -690,8 +691,24 @@ const useProvideDeriv = () => {
             });
           }
 
-          if (data.msg_type === 'get_account_status' || data.echo_req?.get_account_status) {
-            setIsAccountStatusLoading(false);
+          if (
+            data.msg_type === 'get_account_status' ||
+            data.echo_req?.get_account_status ||
+            data.msg_type === 'kyc_auth_status' ||
+            data.echo_req?.kyc_auth_status ||
+            data.msg_type === 'get_settings' ||
+            data.echo_req?.get_settings ||
+            data.msg_type === 'residence_list' ||
+            data.echo_req?.residence_list
+          ) {
+            if (data.msg_type === 'get_account_status' || data.echo_req?.get_account_status) {
+              setIsAccountStatusLoading(false);
+            }
+            return;
+          }
+
+          if (data.echo_req?.p2p_advert_list || data.echo_req?.p2p_order_list || data.echo_req?.p2p_order_create || data.echo_req?.p2p_advert_info) {
+            return;
           }
 
           setError(data.error.message || 'Error executing request');
@@ -1648,7 +1665,6 @@ const useProvideDeriv = () => {
     }
     setIsAccountStatusLoading(true);
     authWs.current.send(JSON.stringify({ get_account_status: 1, req_id: nextReqId() }));
-    authWs.current.send(JSON.stringify({ kyc_auth_status: 1, req_id: nextReqId() }));
     return true;
   }, [nextReqId]);
 
@@ -1678,7 +1694,7 @@ const useProvideDeriv = () => {
 
   const refreshKycDetails = useCallback(async () => {
     if (authWs.current?.readyState !== WebSocket.OPEN) {
-      setKycError('Connect your Real Deriv account to load KYC verification details.');
+      setKycError('Connect your Real Deriv account to check live KYC verification status.');
       return null;
     }
     setIsKycLoading(true);
@@ -1687,12 +1703,12 @@ const useProvideDeriv = () => {
 
     try {
       const tasks: Array<Promise<any>> = [
-        sendAuthRpc({ get_account_status: 1 }),
-        sendAuthRpc({ kyc_auth_status: 1 }),
-        sendAuthRpc({ get_settings: 1 }),
+        sendAuthRpc({ get_account_status: 1 }, 10000),
+        sendAuthRpc({ kyc_auth_status: 1 }, 10000),
+        sendAuthRpc({ get_settings: 1 }, 10000),
       ];
       if (residenceList.length === 0) {
-        tasks.push(sendAuthRpc({ residence_list: 1 }));
+        tasks.push(sendAuthRpc({ residence_list: 1 }, 10000));
       }
 
       const results = await Promise.allSettled(tasks);
@@ -1714,12 +1730,16 @@ const useProvideDeriv = () => {
         setResidenceList(resListRes.value.residence_list);
       }
 
-      // Surface first meaningful error (e.g., missing scope on get_settings / kyc_auth_status)
-      const firstRejected = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
-      if (firstRejected) {
-        const err = firstRejected.reason as Error & { code?: string };
-        setKycError(err?.message || 'Unable to fetch some KYC details.');
-        setKycErrorCode(err?.code || null);
+      // Only report error codes for informational scope detection without breaking the flow if get_account_status succeeded
+      const permissionReject = [kycRes, settingsRes].find(
+        (r): r is PromiseRejectedResult => r.status === 'rejected'
+      );
+      if (permissionReject) {
+        const err = permissionReject.reason as Error & { code?: string };
+        setKycErrorCode(err?.code || 'PermissionDenied');
+        if (statusRes.status === 'rejected') {
+          setKycError(err?.message || 'Unable to fetch KYC status from Deriv.');
+        }
       }
 
       return {
@@ -1876,14 +1896,6 @@ const useProvideDeriv = () => {
       setIsKycLoading(false);
     }
   }, [nextReqId, refreshKycDetails]);
-
-  const authorizeKycScope = useCallback(async () => {
-    try {
-      await initiateKycScopeAuth();
-    } catch (err: unknown) {
-      setKycError(err instanceof Error ? err.message : 'Unable to start KYC scope authorization');
-    }
-  }, []);
 
   const kycState = React.useMemo<'verified' | 'pending' | 'rejected' | 'unverified' | 'demo' | 'loading'>(() => {
     if (!account) return 'unverified';
@@ -2228,7 +2240,6 @@ const useProvideDeriv = () => {
     fetchWalletTransactions,
     fetchStatement,
     authorizePaymentScope,
-    authorizeKycScope,
     requestCashierLink,
     clearCashierState,
     sendVerifyEmail,

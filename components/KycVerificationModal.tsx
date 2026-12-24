@@ -8,11 +8,13 @@ import {
   FileCheck2,
   UserCheck,
   BadgeCheck,
-  KeyRound,
   AlertCircle,
   CheckCircle2,
   Loader2,
   FileText,
+  ExternalLink,
+  ChevronDown,
+  Lock,
 } from 'lucide-react';
 import { useDeriv } from '../hooks/useDeriv';
 import {
@@ -79,10 +81,10 @@ export const KycVerificationModal: React.FC<KycVerificationModalProps> = ({ isOp
     updateKycSettings,
     submitIdentityVerificationDocument,
     uploadKycDocument,
-    authorizeKycScope,
   } = useDeriv();
 
   const [activeTab, setActiveTab] = useState<KycTab>('profile');
+  const [showLegacyWsTools, setShowLegacyWsTools] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Step 1: Personal & Address Settings (`set_settings`)
@@ -202,16 +204,18 @@ export const KycVerificationModal: React.FC<KycVerificationModalProps> = ({ isOp
     ? kycAuthStatus.poa.last_rejected.rejected_reasons
     : [];
 
-  const needsAdminScope = useMemo(() => {
+  const kycEndpointRestricted = useMemo(() => {
     const code = String(kycErrorCode || '').toLowerCase();
     const msg = String(kycError || feedback?.message || '').toLowerCase();
     return (
       code === 'authorizationrequired' ||
       code === 'permissiondenied' ||
+      code === 'unrecognizedrequest' ||
       msg.includes('admin') ||
       msg.includes('scope') ||
       msg.includes('permission') ||
-      msg.includes('not authorized')
+      msg.includes('not authorized') ||
+      msg.includes('unrecognized')
     );
   }, [feedback?.message, kycError, kycErrorCode]);
 
@@ -380,14 +384,16 @@ export const KycVerificationModal: React.FC<KycVerificationModalProps> = ({ isOp
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-base sm:text-lg font-black uppercase tracking-tight text-white">
-                  Deriv API KYC Verification
+                  Deriv KYC Status &amp; Verification
                 </h2>
                 <span
                   className={`px-2 py-0.5 rounded-md text-[9px] font-black uppercase border ${getStatusBadgeClasses(
                     kycState
                   )}`}
                 >
-                  {kycState === 'verified'
+                  {account?.is_virtual
+                    ? 'Demo'
+                    : kycState === 'verified'
                     ? 'Verified'
                     : kycState === 'pending'
                     ? 'Pending'
@@ -397,7 +403,7 @@ export const KycVerificationModal: React.FC<KycVerificationModalProps> = ({ isOp
                 </span>
               </div>
               <p className="text-[11px] text-gray-400">
-                Real Account <span className="font-mono text-gray-200">{account?.loginid || 'Not Connected'}</span> • Direct WebSocket KYC Submission
+                Account <span className="font-mono text-gray-200">{account?.loginid || 'Not Connected'}</span> • Live Deriv Status Check
               </p>
             </div>
           </div>
@@ -460,27 +466,66 @@ export const KycVerificationModal: React.FC<KycVerificationModalProps> = ({ isOp
             </div>
           </div>
 
-          {/* Scope Upgrade Prompt if Deriv returns permission / scope error */}
-          {needsAdminScope && (
-            <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-start gap-2.5">
-                <KeyRound className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                <div className="text-xs text-amber-100 leading-relaxed">
-                  <p className="font-bold text-amber-300">KYC Permission Required</p>
-                  <p className="text-[11px] text-amber-200/80">
-                    Your current Deriv login token needs <code className="font-mono">admin</code> scope to read/update profile settings and upload KYC documents directly in-app.
-                  </p>
-                </div>
+          {/* Virtual Account Info Banner */}
+          {account?.is_virtual && (
+            <div className="p-3.5 rounded-2xl bg-blue-500/10 border border-blue-500/30 flex items-start gap-2.5 text-xs text-blue-100">
+              <ShieldAlert className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold text-blue-300">Demo Account Active</p>
+                <p className="text-[11px] text-blue-200/80 mt-0.5">
+                  Virtual demo accounts do not require KYC verification. Switch to your Real account (e.g. CR/MF) to check live KYC verification status.
+                </p>
               </div>
-              <button
-                type="button"
-                onClick={() => void authorizeKycScope()}
-                className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-black text-[11px] uppercase tracking-wider shrink-0 transition-colors"
-              >
-                Authorize KYC Access
-              </button>
             </div>
           )}
+
+          {/* Official Deriv API Compliance Notice & Direct Portal Verification */}
+          <div className="p-4 rounded-2xl bg-[#0B0E14] border border-white/10 space-y-3">
+            <div className="flex items-start gap-2.5">
+              <Lock className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              <div className="text-xs text-gray-300 leading-relaxed">
+                <p className="font-black text-white uppercase tracking-wide text-[11px]">
+                  Official Deriv API Security Policy
+                </p>
+                <p className="text-[11px] text-gray-400 mt-1">
+                  Per Deriv&apos;s official Trading API documentation, third-party OAuth apps use <code className="text-gray-200">trade</code> / <code className="text-gray-200">account_manage</code> / <code className="text-gray-200">payment</code> scopes and monitor your verification state live, while full Proof of Identity (POI) and Proof of Address (POA) documents must be submitted directly on Deriv&apos;s encrypted verification portal.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <a
+                href="https://app.deriv.com/account/proof-of-identity"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="py-2.5 px-3.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 transition-colors shadow-lg shadow-red-600/20"
+              >
+                <BadgeCheck className="w-4 h-4 shrink-0" />
+                <span>Verify Identity (POI)</span>
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+              </a>
+              <a
+                href="https://app.deriv.com/account/proof-of-address"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="py-2.5 px-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 transition-colors"
+              >
+                <FileText className="w-4 h-4 shrink-0" />
+                <span>Verify Address (POA)</span>
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+              </a>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void refreshKycDetails()}
+              disabled={isKycLoading}
+              className="w-full py-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-50 border border-emerald-500/30 text-emerald-300 text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 transition-colors"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isKycLoading ? 'animate-spin' : ''}`} />
+              <span>{isKycLoading ? 'Refreshing Live Deriv KYC Status...' : 'Re-check Live KYC Status'}</span>
+            </button>
+          </div>
 
           {/* Inline Feedback / API Errors */}
           {(feedback || kycError) && (
@@ -500,54 +545,75 @@ export const KycVerificationModal: React.FC<KycVerificationModalProps> = ({ isOp
             </div>
           )}
 
-          {/* Step Tabs */}
-          <div className="grid grid-cols-3 gap-2 p-1 bg-[#0B0E14] rounded-2xl border border-white/10">
+          {/* Optional Direct WebSocket Form Section (Hidden by default unless user/admin token expands it) */}
+          <div className="rounded-2xl border border-white/10 bg-[#0B0E14]/60 overflow-hidden">
             <button
               type="button"
-              onClick={() => {
-                setActiveTab('profile');
-                setFeedback(null);
-              }}
-              className={`py-2.5 px-2 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors ${
-                activeTab === 'profile'
-                  ? 'bg-red-600 text-white shadow-lg shadow-red-600/20'
-                  : 'text-gray-400 hover:text-white'
-              }`}
+              onClick={() => setShowLegacyWsTools((prev) => !prev)}
+              className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-white/[0.02] transition-colors"
             >
-              <UserCheck className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">1. Profile</span>
+              <div>
+                <p className="text-[11px] font-black uppercase tracking-wider text-gray-300">
+                  Direct WebSocket KYC Submission (Admin-Scoped Tokens Only)
+                </p>
+                <p className="text-[10px] text-gray-500 mt-0.5">
+                  {kycEndpointRestricted
+                    ? 'Current OAuth session uses standard trade/account scopes — use Deriv Portal links above.'
+                    : 'Optional legacy profile/ID/document WebSocket endpoints if supported by your token.'}
+                </p>
+              </div>
+              <ChevronDown className={`w-4 h-4 text-gray-400 transition-transform ${showLegacyWsTools ? 'rotate-180' : ''}`} />
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('idv');
-                setFeedback(null);
-              }}
-              className={`py-2.5 px-2 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors ${
-                activeTab === 'idv'
-                  ? 'bg-red-600 text-white shadow-lg shadow-red-600/20'
-                  : 'text-gray-400 hover:text-white'
-              }`}
-            >
-              <BadgeCheck className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">2. ID Check</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('documents');
-                setFeedback(null);
-              }}
-              className={`py-2.5 px-2 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors ${
-                activeTab === 'documents'
-                  ? 'bg-red-600 text-white shadow-lg shadow-red-600/20'
-                  : 'text-gray-400 hover:text-white'
-              }`}
-            >
-              <UploadCloud className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">3. Upload Docs</span>
-            </button>
-          </div>
+
+            {showLegacyWsTools && (
+              <div className="p-4 pt-1 space-y-3 border-t border-white/10">
+                <div className="grid grid-cols-3 gap-2 p-1 bg-[#0B0E14] rounded-2xl border border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('profile');
+                      setFeedback(null);
+                    }}
+                    className={`py-2.5 px-2 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors ${
+                      activeTab === 'profile'
+                        ? 'bg-red-600 text-white shadow-lg shadow-red-600/20'
+                        : 'text-gray-400 hover:text-white'
+                    }`}
+                  >
+                    <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">1. Profile</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('idv');
+                      setFeedback(null);
+                    }}
+                    className={`py-2.5 px-2 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors ${
+                      activeTab === 'idv'
+                        ? 'bg-red-600 text-white shadow-lg shadow-red-600/20'
+                        : 'text-gray-400 hover:text-white'
+                    }`}
+                  >
+                    <BadgeCheck className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">2. ID Check</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('documents');
+                      setFeedback(null);
+                    }}
+                    className={`py-2.5 px-2 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors ${
+                      activeTab === 'documents'
+                        ? 'bg-red-600 text-white shadow-lg shadow-red-600/20'
+                        : 'text-gray-400 hover:text-white'
+                    }`}
+                  >
+                    <UploadCloud className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">3. Upload Docs</span>
+                  </button>
+                </div>
 
           {/* Tab 1: Personal & Address Details (`set_settings`) */}
           {activeTab === 'profile' && (
@@ -938,6 +1004,9 @@ export const KycVerificationModal: React.FC<KycVerificationModalProps> = ({ isOp
               </button>
             </form>
           )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

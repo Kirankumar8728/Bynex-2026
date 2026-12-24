@@ -291,10 +291,15 @@ export class LocalDatabase {
         timestamp: nowIso,
       };
 
-      // Deduplicate explicit signup link for same referrer + referred user
-      if (record.eventType === 'signup' && record.referredUserId) {
-        const refKey = `${record.referrerId}:${record.referredUserId}`;
-        if (!this.data.referrals[refKey] && record.referrerId !== record.referredUserId) {
+      // First-referrer-wins permanent attribution per referredUserId
+      if (record.eventType === 'signup' && record.referredUserId && record.referrerId !== record.referredUserId) {
+        const existingLink = Object.values(this.data.referrals).find(
+          (r) => r.referredUserId === record.referredUserId
+        );
+        if (existingLink) {
+          record.referrerId = existingLink.referrerId;
+        } else {
+          const refKey = `${record.referrerId}:${record.referredUserId}`;
           this.data.referrals[refKey] = {
             referrerId: record.referrerId,
             referredUserId: record.referredUserId,
@@ -307,7 +312,6 @@ export class LocalDatabase {
         const exists = this.data.referralEvents.some(
           (e) =>
             e.eventType === 'signup' &&
-            e.referrerId === record.referrerId &&
             e.referredUserId === record.referredUserId
         );
         if (exists) {
@@ -691,10 +695,29 @@ export class LocalDatabase {
         throw err;
       }
 
-      const commissionTargetId =
-        input.referrerId && input.referrerId !== input.userId
-          ? input.referrerId
-          : input.userId;
+      // Resolve permanently tagged referrer if client didn't retain localStorage referrerId
+      let effectiveReferrerId =
+        input.referrerId && input.referrerId.trim() && input.referrerId.trim() !== input.userId
+          ? input.referrerId.trim()
+          : null;
+
+      if (!effectiveReferrerId) {
+        const linked = Object.values(this.data.referrals).find(
+          (r) => r.referredUserId === input.userId && r.referrerId !== input.userId
+        );
+        if (linked) {
+          effectiveReferrerId = linked.referrerId;
+        } else {
+          const signupEvt = this.data.referralEvents.find(
+            (e) => e.eventType === 'signup' && e.referredUserId === input.userId && e.referrerId !== input.userId
+          );
+          if (signupEvt) {
+            effectiveReferrerId = signupEvt.referrerId;
+          }
+        }
+      }
+
+      const commissionTargetId = effectiveReferrerId || input.userId;
 
       const stakeAmount = Number(input.buyPrice || Math.abs(Number(input.profit)) || 0);
       if (!Number.isFinite(stakeAmount) || stakeAmount <= 0) {
@@ -710,7 +733,7 @@ export class LocalDatabase {
         buyPrice: Number(input.buyPrice || 0),
         profit: Number(input.profit || 0),
         commission,
-        referrerId: input.referrerId,
+        referrerId: effectiveReferrerId,
         awardedTo: commissionTargetId,
         timestamp: nowIso,
       };
@@ -719,11 +742,14 @@ export class LocalDatabase {
       targetBal.balance = Number((targetBal.balance + commission).toFixed(8));
       targetBal.updatedAt = nowIso;
 
-      if (input.referrerId && input.referrerId !== input.userId) {
-        const refKey = `${input.referrerId}:${input.userId}`;
-        if (!this.data.referrals[refKey]) {
+      if (effectiveReferrerId && effectiveReferrerId !== input.userId) {
+        const existingLink = Object.values(this.data.referrals).find(
+          (r) => r.referredUserId === input.userId
+        );
+        if (!existingLink) {
+          const refKey = `${effectiveReferrerId}:${input.userId}`;
           this.data.referrals[refKey] = {
-            referrerId: input.referrerId,
+            referrerId: effectiveReferrerId,
             referredUserId: input.userId,
             firstTradedAt: nowIso,
           };

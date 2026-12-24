@@ -63,153 +63,6 @@ interface P2PViewProps {
   onBackToCashier?: () => void;
 }
 
-const SAMPLE_ADVERTS: P2PAdvert[] = [
-  {
-    id: 'p2p_ad_101',
-    advertiser_name: 'AlphaTraders_Global',
-    advertiser_id: 'CR90214',
-    is_online: true,
-    is_verified: true,
-    completion_rate: 99.4,
-    total_orders: 2840,
-    rating: 4.9,
-    type: 'sell',
-    price: 83.45,
-    local_currency: 'INR',
-    min_order_usd: 10,
-    max_order_usd: 2500,
-    available_usd: 18450,
-    payment_methods: ['UPI', 'IMPS / Bank Transfer', 'Google Pay'],
-    terms: 'Instant release within 2 minutes. No third party payments allowed.'
-  },
-  {
-    id: 'p2p_ad_102',
-    advertiser_name: 'FastPay_Exchanger',
-    advertiser_id: 'CR88123',
-    is_online: true,
-    is_verified: true,
-    completion_rate: 98.8,
-    total_orders: 1420,
-    rating: 4.8,
-    type: 'sell',
-    price: 15400,
-    local_currency: 'IDR',
-    min_order_usd: 20,
-    max_order_usd: 5000,
-    available_usd: 32000,
-    payment_methods: ['BCA', 'Mandiri', 'OVO / DANA'],
-    terms: 'Fast process, 24/7 online service.'
-  },
-  {
-    id: 'p2p_ad_103',
-    advertiser_name: 'NaijaFX_Direct',
-    advertiser_id: 'CR77192',
-    is_online: true,
-    is_verified: true,
-    completion_rate: 99.1,
-    total_orders: 3100,
-    rating: 4.95,
-    type: 'sell',
-    price: 1480.00,
-    local_currency: 'NGN',
-    min_order_usd: 15,
-    max_order_usd: 3000,
-    available_usd: 12500,
-    payment_methods: ['Bank Transfer (Instant)', 'Kuda Bank', 'Opay'],
-    terms: 'Instant credit. Please ensure your account name matches your Deriv name.'
-  },
-  {
-    id: 'p2p_ad_104',
-    advertiser_name: 'ZAR_Express_P2P',
-    advertiser_id: 'CR65431',
-    is_online: true,
-    is_verified: true,
-    completion_rate: 97.9,
-    total_orders: 890,
-    rating: 4.7,
-    type: 'sell',
-    price: 18.25,
-    local_currency: 'ZAR',
-    min_order_usd: 10,
-    max_order_usd: 1200,
-    available_usd: 8400,
-    payment_methods: ['FNB eWallet', 'Capitec Instant', 'TymeBank'],
-    terms: 'Available 8am - 10pm daily.'
-  },
-  {
-    id: 'p2p_ad_105',
-    advertiser_name: 'LatamCrypto_Vault',
-    advertiser_id: 'CR44321',
-    is_online: true,
-    is_verified: true,
-    completion_rate: 99.6,
-    total_orders: 4120,
-    rating: 4.98,
-    type: 'sell',
-    price: 5.42,
-    local_currency: 'BRL',
-    min_order_usd: 10,
-    max_order_usd: 4000,
-    available_usd: 25000,
-    payment_methods: ['Pix (Instant)', 'Banco do Brasil'],
-    terms: 'Liberacao imediata via Pix. CPF verificado.'
-  },
-  {
-    id: 'p2p_ad_106',
-    advertiser_name: 'EuroExpress_P2P',
-    advertiser_id: 'CR33219',
-    is_online: true,
-    is_verified: true,
-    completion_rate: 99.0,
-    total_orders: 1980,
-    rating: 4.9,
-    type: 'sell',
-    price: 0.92,
-    local_currency: 'EUR',
-    min_order_usd: 25,
-    max_order_usd: 3000,
-    available_usd: 15000,
-    payment_methods: ['SEPA Instant', 'Revolut', 'Wise'],
-    terms: 'SEPA Instant transfer only.'
-  },
-  {
-    id: 'p2p_ad_107',
-    advertiser_name: 'AlphaTraders_Global',
-    advertiser_id: 'CR90214',
-    is_online: true,
-    is_verified: true,
-    completion_rate: 99.4,
-    total_orders: 2840,
-    rating: 4.9,
-    type: 'buy',
-    price: 82.80,
-    local_currency: 'INR',
-    min_order_usd: 10,
-    max_order_usd: 3000,
-    available_usd: 15000,
-    payment_methods: ['UPI', 'IMPS / Bank Transfer'],
-    terms: 'Buying USD. Fast payment to your UPI or Bank account.'
-  },
-  {
-    id: 'p2p_ad_108',
-    advertiser_name: 'NaijaFX_Direct',
-    advertiser_id: 'CR77192',
-    is_online: true,
-    is_verified: true,
-    completion_rate: 99.1,
-    total_orders: 3100,
-    rating: 4.95,
-    type: 'buy',
-    price: 1465.00,
-    local_currency: 'NGN',
-    min_order_usd: 20,
-    max_order_usd: 4000,
-    available_usd: 20000,
-    payment_methods: ['Bank Transfer', 'Opay'],
-    terms: 'Buying USD at top competitive rates.'
-  }
-];
-
 export const P2PView: React.FC<P2PViewProps> = ({ account, send, onBackToCashier }) => {
   const [activeSubTab, setActiveSubTab] = useState<'buy_usd' | 'sell_usd' | 'orders' | 'profile'>('buy_usd');
   const [selectedCurrency, setSelectedCurrency] = useState<string>('ALL');
@@ -225,31 +78,24 @@ export const P2PView: React.FC<P2PViewProps> = ({ account, send, onBackToCashier
   const [orderSuccess, setOrderSuccess] = useState<string | null>(null);
   const [orderError, setOrderError] = useState<string | null>(null);
 
-  // Active Orders List
-  const [orders, setOrders] = useState<P2POrder[]>([
-    {
-      id: 'p2p_ord_8892',
-      advertiser_name: 'AlphaTraders_Global',
-      type: 'buy',
-      amount_usd: 100,
-      amount_local: 8345,
-      local_currency: 'INR',
-      rate: 83.45,
-      status: 'completed',
-      created_at: '2026-07-27 14:22',
-      payment_method: 'UPI'
-    }
-  ]);
-
-  // Live dynamic adverts state (initialized with verified fallback data)
-  const [liveAdverts, setLiveAdverts] = useState<P2PAdvert[]>(SAMPLE_ADVERTS);
+  // Active Orders & Live Adverts from Deriv WebSocket (zero hardcoded mock records)
+  const [orders, setOrders] = useState<P2POrder[]>([]);
+  const [liveAdverts, setLiveAdverts] = useState<P2PAdvert[]>([]);
   const [isLiveFromApi, setIsLiveFromApi] = useState<boolean>(false);
+  const [feedError, setFeedError] = useState<string | null>(null);
+  const pendingOrderReqIdRef = React.useRef<number | null>(null);
 
   // Request P2P Ad list with subscription from Deriv WebSocket on mount & tab change
   const fetchP2PAdverts = () => {
     setIsRefreshing(true);
+    setFeedError(null);
+    if (!account || account.is_virtual) {
+      setIsLiveFromApi(false);
+      setIsRefreshing(false);
+      return;
+    }
     try {
-      const payload: any = {
+      const payload: Record<string, unknown> = {
         p2p_advert_list: 1,
         counterparty_type: activeSubTab === 'buy_usd' ? 'sell' : 'buy',
         subscribe: 1,
@@ -259,34 +105,80 @@ export const P2PView: React.FC<P2PViewProps> = ({ account, send, onBackToCashier
         payload.local_currency = selectedCurrency;
       }
       send(payload);
-    } catch (e) {
-      console.log('[P2P] WS send error:', e);
+    } catch {
+      setIsRefreshing(false);
+      setFeedError('Unable to reach Deriv WebSocket. Open Official Deriv P2P Portal below.');
     }
     setTimeout(() => {
       setIsRefreshing(false);
-    }, 1000);
+    }, 3000);
   };
 
   // Request live P2P orders from Deriv WebSocket
   const fetchP2POrders = () => {
+    if (!account || account.is_virtual) return;
     try {
       send({
         p2p_order_list: 1,
         subscribe: 1,
         req_id: Date.now()
       });
-    } catch (e) {
-      console.log('[P2P Orders] WS send error:', e);
+    } catch {
+      setFeedError('Unable to request P2P orders over WebSocket.');
     }
   };
 
-  // Listen to Deriv WebSocket messages for live ad stream & auto-closing ads
+  // Listen to Deriv WebSocket messages for live ad stream, order creation, and WS errors
   useEffect(() => {
     const handleWsMessage = (data: any) => {
       if (!data) return;
 
+      if (data.error) {
+        if (data.echo_req?.p2p_advert_list || data.echo_req?.p2p_order_list || data.echo_req?.p2p_advert_info) {
+          setIsRefreshing(false);
+          setIsLiveFromApi(false);
+          setFeedError(
+            data.error?.message ||
+              'Deriv P2P WebSocket feed is unavailable on the current Trading API endpoint. Use Official Deriv P2P Portal below.'
+          );
+        }
+        if (data.echo_req?.p2p_order_create || (pendingOrderReqIdRef.current && Number(data.req_id) === pendingOrderReqIdRef.current)) {
+          pendingOrderReqIdRef.current = null;
+          setIsSubmittingOrder(false);
+          setOrderError(
+            data.error?.message ||
+              'Unable to create P2P order via WebSocket. Please complete your trade on Official Deriv P2P.'
+          );
+        }
+        return;
+      }
+
+      if (data.msg_type === 'p2p_order_create' && data.p2p_order_create) {
+        pendingOrderReqIdRef.current = null;
+        setIsSubmittingOrder(false);
+        const ord = data.p2p_order_create;
+        const createdOrder: P2POrder = {
+          id: String(ord.id || ord.order_id || Date.now()),
+          advertiser_name: ord.advertiser_details?.name || selectedAd?.advertiser_name || 'Deriv Trader',
+          type: ord.type === 'buy' ? 'buy' : 'sell',
+          amount_usd: Number(ord.amount_display || ord.amount || orderAmountUsd || 0),
+          amount_local: Number(ord.local_currency_amount || 0),
+          local_currency: String(ord.local_currency || selectedAd?.local_currency || 'USD'),
+          rate: Number(ord.rate || selectedAd?.price || 1),
+          status: (ord.status || 'pending_payment') as P2POrder['status'],
+          created_at: new Date((ord.created_time || Date.now() / 1000) * 1000).toLocaleString(),
+          payment_method: String(ord.payment_method || selectedPaymentMethod || 'Payment Method'),
+        };
+        setOrders((prev) => [createdOrder, ...prev.filter((o) => o.id !== createdOrder.id)]);
+        setOrderSuccess(`Order #${createdOrder.id} created on Deriv P2P.`);
+        fetchP2POrders();
+        return;
+      }
+
       // Handle p2p_advert_list subscription updates
       if (data.msg_type === 'p2p_advert_list' && data.p2p_advert_list?.list) {
+        setIsRefreshing(false);
+        setFeedError(null);
         setIsLiveFromApi(true);
         const rawList = data.p2p_advert_list.list;
         const formattedList: P2PAdvert[] = rawList
@@ -301,25 +193,21 @@ export const P2PView: React.FC<P2PViewProps> = ({ account, send, onBackToCashier
             total_orders: Number(item.advertiser_details?.total_orders_count || 100),
             rating: Number(item.advertiser_details?.rating || 4.9),
             type: item.type === 'buy' ? 'buy' : 'sell',
-            price: Number(item.price || item.rate || 83.5),
-            local_currency: String(item.local_currency || 'INR'),
+            price: Number(item.price || item.rate || 0),
+            local_currency: String(item.local_currency || 'USD'),
             min_order_usd: Number(item.min_order_amount_limit || item.min_order_amount || 10),
             max_order_usd: Number(item.max_order_amount_limit || item.max_order_amount || 5000),
-            available_usd: Number(item.amount_display || item.amount || 10000),
-            payment_methods: Array.isArray(item.payment_method_names) ? item.payment_method_names : (Array.isArray(item.payment_method) ? item.payment_method : ['UPI', 'Bank Transfer']),
-            terms: String(item.description || 'Fast completion via Deriv P2P.')
+            available_usd: Number(item.amount_display || item.amount || 0),
+            payment_methods: Array.isArray(item.payment_method_names) ? item.payment_method_names : (Array.isArray(item.payment_method) ? item.payment_method : ['Bank Transfer']),
+            terms: String(item.description || 'Via Deriv P2P.')
           }));
 
-        if (formattedList.length > 0) {
-          setLiveAdverts(prev => {
-            const otherTypeAds = prev.filter(a => a.type !== (activeSubTab === 'buy_usd' ? 'sell' : 'buy'));
-            return [...formattedList, ...otherTypeAds];
-          });
-        }
+        setLiveAdverts(formattedList);
       } 
       // Handle p2p_order_list subscription updates
       else if (data.msg_type === 'p2p_order_list' && data.p2p_order_list?.list) {
         setIsLiveFromApi(true);
+        setFeedError(null);
         const rawOrders = data.p2p_order_list.list;
         const formattedOrders: P2POrder[] = rawOrders.map((ord: any) => ({
           id: String(ord.id || ord.order_id),
@@ -329,23 +217,19 @@ export const P2PView: React.FC<P2PViewProps> = ({ account, send, onBackToCashier
           amount_local: Number(ord.local_currency_amount || 0),
           local_currency: String(ord.local_currency || 'USD'),
           rate: Number(ord.rate || 1),
-          status: String(ord.status || 'pending'),
+          status: (ord.status || 'pending_payment') as P2POrder['status'],
           created_at: new Date((ord.created_time || Date.now() / 1000) * 1000).toLocaleString(),
           payment_method: String(ord.payment_method || 'Online Payment')
         }));
-        if (formattedOrders.length > 0) {
-          setOrders(formattedOrders);
-        }
+        setOrders(formattedOrders);
       }
       // Handle individual advert updates (auto-close / pause / deletion events from Deriv)
       else if (data.msg_type === 'p2p_advert_info' && data.p2p_advert_info) {
         const info = data.p2p_advert_info;
         const targetId = String(info.id || info.advert_id);
         
-        // If the advertiser closed, paused, or deleted their ad on Deriv:
         if (info.is_active === 0 || info.is_visible === 0 || info.deleted || info.status === 'inactive') {
           setLiveAdverts(prev => prev.filter(ad => ad.id !== targetId));
-          // If the user currently has this ad modal open, show alert and close modal
           if (selectedAd && selectedAd.id === targetId) {
             setOrderError("This advertisement was just closed or paused by the seller on Deriv P2P.");
           }
@@ -357,7 +241,7 @@ export const P2PView: React.FC<P2PViewProps> = ({ account, send, onBackToCashier
     return () => {
       MessageRouter.getInstance().unregisterGlobalHandler(handleWsMessage);
     };
-  }, [activeSubTab, selectedAd]);
+  }, [activeSubTab, orderAmountUsd, selectedAd, selectedPaymentMethod]);
 
   useEffect(() => {
     if (activeSubTab === 'buy_usd' || activeSubTab === 'sell_usd') {
@@ -365,7 +249,7 @@ export const P2PView: React.FC<P2PViewProps> = ({ account, send, onBackToCashier
     } else if (activeSubTab === 'orders') {
       fetchP2POrders();
     }
-  }, [activeSubTab, selectedCurrency]);
+  }, [activeSubTab, selectedCurrency, account?.loginid, account?.is_virtual]);
 
   // Filter Adverts from liveAdverts state
   const filteredAdverts = liveAdverts.filter(ad => {
@@ -407,8 +291,8 @@ export const P2PView: React.FC<P2PViewProps> = ({ account, send, onBackToCashier
     e.preventDefault();
     if (!selectedAd) return;
 
-    if (account?.is_virtual) {
-      setOrderError("Deriv P2P requires a verified real account. Please switch to your real account.");
+    if (!account || account.is_virtual) {
+      setOrderError("Deriv P2P requires a verified real account. Switch to your Real account or trade directly on Official Deriv P2P.");
       return;
     }
 
@@ -420,70 +304,69 @@ export const P2PView: React.FC<P2PViewProps> = ({ account, send, onBackToCashier
 
     setIsSubmittingOrder(true);
     setOrderError(null);
+    setOrderSuccess(null);
 
-    // Send real WS request to Deriv API
+    const reqId = Date.now();
+    pendingOrderReqIdRef.current = reqId;
     try {
       send({
         p2p_order_create: 1,
         advert_id: selectedAd.id,
         amount: usdVal,
-        payment_method: selectedPaymentMethod
+        payment_method: selectedPaymentMethod,
+        req_id: reqId,
       });
-    } catch (err: any) {
-      console.log("[P2P] Order create WS error:", err);
+    } catch {
+      pendingOrderReqIdRef.current = null;
+      setIsSubmittingOrder(false);
+      setOrderError('Failed to send P2P order to Deriv WebSocket.');
+      return;
     }
 
-    // Process order success feedback
     setTimeout(() => {
-      setIsSubmittingOrder(false);
-      const newOrder: P2POrder = {
-        id: `p2p_ord_${Math.floor(1000 + Math.random() * 9000)}`,
-        advertiser_name: selectedAd.advertiser_name,
-        type: activeSubTab === 'buy_usd' ? 'buy' : 'sell',
-        amount_usd: usdVal,
-        amount_local: Math.round(usdVal * selectedAd.price * 100) / 100,
-        local_currency: selectedAd.local_currency,
-        rate: selectedAd.price,
-        status: 'pending_payment',
-        created_at: new Date().toISOString().replace('T', ' ').substring(0, 16),
-        payment_method: selectedPaymentMethod
-      };
-
-      setOrders(prev => [newOrder, ...prev]);
-      setOrderSuccess(`Order #${newOrder.id} successfully initiated! Transfer details sent to counterparty.`);
-      
-      setTimeout(() => {
-        setSelectedAd(null);
-        setActiveSubTab('orders');
-      }, 2000);
-    }, 1200);
+      if (pendingOrderReqIdRef.current === reqId) {
+        pendingOrderReqIdRef.current = null;
+        setIsSubmittingOrder(false);
+        setOrderError('No response from Deriv P2P WebSocket. Please complete your P2P trade directly on Official Deriv P2P.');
+      }
+    }, 10000);
   };
 
   return (
     <div className="w-full p-2 sm:p-3 space-y-4 relative z-10 text-white animate-in fade-in duration-300">
       
-      {/* Demo Account Live API Indicator */}
-      {account?.is_virtual && (
-        <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-xl flex items-center justify-between gap-3 text-emerald-300 text-xs">
-          <div className="flex items-center gap-2">
-            <span className="relative flex h-2.5 w-2.5">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
-            </span>
+      {/* Demo / Unauthenticated Account P2P Eligibility Notice */}
+      {(!account || account.is_virtual) && (
+        <div className="p-3.5 bg-amber-500/10 border border-amber-500/25 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-200 text-xs">
+          <div className="flex items-start sm:items-center gap-2.5">
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
             <span className="font-bold">
-              Demo Mode Active — Streaming Real Live Deriv API Market Data (<span className="font-mono text-emerald-400">p2p_advert_list</span> WebSocket feed).
+              {!account
+                ? 'Sign in with a verified Real Deriv account to access Deriv P2P orders, or open Official Deriv P2P.'
+                : 'Demo Account Active — Deriv P2P only operates on verified Real trading accounts.'}
             </span>
           </div>
 
-          <a
-            href="https://dp2p.deriv.com/"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="px-3 py-1 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 rounded-lg text-[10px] font-black uppercase flex items-center gap-1.5 transition-all flex-shrink-0"
-          >
-            <span>Deriv Portal</span>
-            <ExternalLink className="w-3 h-3" />
-          </a>
+          <div className="flex items-center gap-2 shrink-0">
+            {onBackToCashier && (
+              <button
+                type="button"
+                onClick={onBackToCashier}
+                className="px-3 py-1.5 bg-white/10 hover:bg-white/15 border border-white/10 text-white rounded-xl text-[10px] font-black uppercase transition-all"
+              >
+                Cashier Hub
+              </button>
+            )}
+            <a
+              href="https://dp2p.deriv.com/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 rounded-xl text-[10px] font-black uppercase flex items-center gap-1.5 transition-all"
+            >
+              <span>Official Deriv P2P</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
         </div>
       )}
 
@@ -572,25 +455,33 @@ export const P2PView: React.FC<P2PViewProps> = ({ account, send, onBackToCashier
       {(activeSubTab === 'buy_usd' || activeSubTab === 'sell_usd') && (
         <div className="space-y-4">
           
-          {/* Live Deriv P2P Auto-Sync Info Banner */}
-          <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-2xl p-3 flex items-center justify-between gap-3 text-xs">
+          {/* Live Deriv P2P Status Banner */}
+          <div className={`border rounded-2xl p-3 flex items-center justify-between gap-3 text-xs ${
+            isLiveFromApi
+              ? 'bg-emerald-500/10 border-emerald-500/20'
+              : 'bg-blue-500/10 border-blue-500/20'
+          }`}>
             <div className="flex items-center gap-2.5">
               <span className="relative flex h-2.5 w-2.5 shrink-0">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+                {isLiveFromApi && (
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                )}
+                <span className={`relative inline-flex rounded-full h-2.5 w-2.5 ${isLiveFromApi ? 'bg-emerald-500' : 'bg-blue-400'}`}></span>
               </span>
               <div>
-                <span className="font-black text-emerald-400 uppercase tracking-wider block text-[11px]">
-                  Real-Time Live Deriv P2P Stream Active
+                <span className={`font-black uppercase tracking-wider block text-[11px] ${isLiveFromApi ? 'text-emerald-400' : 'text-blue-300'}`}>
+                  {isLiveFromApi ? 'Live Deriv P2P Stream Connected' : 'Official Deriv P2P Portal Recommended'}
                 </span>
                 <p className="text-[10px] font-bold text-gray-300 leading-tight">
-                  Adverts automatically sync via Deriv WebSocket (<code className="text-emerald-300 font-mono">subscribe: 1</code>). When a seller or buyer closes or pauses their ad on Deriv P2P, it automatically closes and disappears from this live list in real-time.
+                  {isLiveFromApi
+                    ? 'Displaying real-time P2P advertisements directly from Deriv WebSocket.'
+                    : (feedError || 'The current Deriv Trading API WebSocket only carries options market/order endpoints. Launch Official Deriv P2P or use Payment Agents in Cashier Hub.')}
                 </p>
               </div>
             </div>
-            <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1 bg-black/40 border border-emerald-500/30 rounded-xl text-[10px] font-black text-emerald-300 shrink-0">
-              <Zap className="w-3.5 h-3.5 text-emerald-400 fill-emerald-400" />
-              <span>Auto-Closing Stream</span>
+            <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1 bg-black/40 border border-white/10 rounded-xl text-[10px] font-black text-gray-300 shrink-0">
+              <Zap className={`w-3.5 h-3.5 ${isLiveFromApi ? 'text-emerald-400 fill-emerald-400' : 'text-blue-400'}`} />
+              <span>{isLiveFromApi ? 'Live WS Feed' : 'Portal / Agents'}</span>
             </div>
           </div>
 
@@ -644,15 +535,47 @@ export const P2PView: React.FC<P2PViewProps> = ({ account, send, onBackToCashier
           {/* Adverts Cards List */}
           <div className="grid grid-cols-1 gap-3">
             {filteredAdverts.length === 0 ? (
-              <div className="p-12 text-center bg-[#141922]/50 border border-white/5 rounded-3xl space-y-3">
-                <Info className="w-10 h-10 text-gray-500 mx-auto" />
-                <p className="text-sm font-bold text-gray-400">No P2P advertisements matching your filter criteria.</p>
-                <button
-                  onClick={() => { setSelectedCurrency('ALL'); setSearchQuery(''); setFilterAmount(''); }}
-                  className="px-4 py-2 bg-blue-600/20 border border-blue-500/30 text-blue-300 rounded-xl text-xs font-bold uppercase hover:bg-blue-600/30"
-                >
-                  Clear Filters
-                </button>
+              <div className="p-8 sm:p-10 text-center bg-[#141922]/60 border border-white/10 rounded-3xl space-y-4">
+                <Info className="w-10 h-10 text-blue-400 mx-auto" />
+                <div className="space-y-1.5 max-w-md mx-auto">
+                  <p className="text-sm font-black uppercase text-white">
+                    {feedError || (!isLiveFromApi ? 'Live P2P Feed Not Exposed on This API Endpoint' : 'No Live P2P Adverts Found')}
+                  </p>
+                  <p className="text-xs text-gray-400 leading-relaxed">
+                    {isLiveFromApi
+                      ? 'Try clearing filters or refreshing for active counterparty offers.'
+                      : 'Complete verified peer-to-peer deposits and withdrawals directly on Official Deriv P2P, or switch back to Cashier Hub for Payment Agents.'}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  <a
+                    href="https://dp2p.deriv.com/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-5 py-2.5 bg-red-600 hover:bg-red-500 text-white rounded-xl text-xs font-black uppercase flex items-center gap-2 shadow-lg shadow-red-600/20"
+                  >
+                    <span>Open Official Deriv P2P</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                  {onBackToCashier && (
+                    <button
+                      type="button"
+                      onClick={onBackToCashier}
+                      className="px-4 py-2.5 bg-white/5 hover:bg-white/10 border border-white/10 text-gray-200 rounded-xl text-xs font-black uppercase"
+                    >
+                      Back to Cashier
+                    </button>
+                  )}
+                  {(selectedCurrency !== 'ALL' || searchQuery || filterAmount) && (
+                    <button
+                      type="button"
+                      onClick={() => { setSelectedCurrency('ALL'); setSearchQuery(''); setFilterAmount(''); }}
+                      className="px-4 py-2.5 bg-blue-600/20 border border-blue-500/30 text-blue-300 rounded-xl text-xs font-black uppercase hover:bg-blue-600/30"
+                    >
+                      Clear Filters
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
               filteredAdverts.map((ad) => (
