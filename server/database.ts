@@ -5,6 +5,7 @@ import {
   BalanceRecord,
   EmailBroadcastRecord,
   EmailSubscriberRecord,
+  KycLinksConfig,
   LocalDatabase,
   LocalWithdrawalRecord,
   normalizeWithdrawalStatus,
@@ -213,6 +214,14 @@ export class UnifiedDatabase {
         id VARCHAR(32) NOT NULL PRIMARY KEY,
         username VARCHAR(128) NOT NULL,
         password_hash VARCHAR(255) NOT NULL,
+        updated_at VARCHAR(64) NOT NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
+    await conn.execute(`
+      CREATE TABLE IF NOT EXISTS app_settings (
+        setting_key VARCHAR(64) NOT NULL PRIMARY KEY,
+        setting_value TEXT NOT NULL,
         updated_at VARCHAR(64) NOT NULL
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     `);
@@ -1389,6 +1398,60 @@ export class UnifiedDatabase {
     } catch (err) {
       this.fallbackToLocal(err);
       await this.localDb.setAdminCredential(username, passwordHash);
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Custom KYC Verification Links (POI & POA)
+  // --------------------------------------------------------------------------
+
+  async getKycLinks(): Promise<KycLinksConfig | null> {
+    if (this.engine !== 'mysql' || !this.pool) {
+      return this.localDb.getKycLinks();
+    }
+    try {
+      const [rows] = await this.pool.execute<RowDataPacket[]>(
+        'SELECT setting_value, updated_at FROM app_settings WHERE setting_key = ? LIMIT 1',
+        ['kyc_links']
+      );
+      if (rows.length === 0) return null;
+      const parsed = JSON.parse(String(rows[0].setting_value || '{}')) as Partial<KycLinksConfig>;
+      if (!parsed.poiUrl && !parsed.poaUrl) return null;
+      return {
+        poiUrl: String(parsed.poiUrl || ''),
+        poaUrl: String(parsed.poaUrl || ''),
+        updatedAt: String(rows[0].updated_at || parsed.updatedAt || ''),
+        updatedBy: parsed.updatedBy ? String(parsed.updatedBy) : null,
+      };
+    } catch (err) {
+      this.fallbackToLocal(err);
+      return this.localDb.getKycLinks();
+    }
+  }
+
+  async setKycLinks(input: { poiUrl: string; poaUrl: string; updatedBy?: string | null }): Promise<KycLinksConfig> {
+    if (this.engine !== 'mysql' || !this.pool) {
+      return this.localDb.setKycLinks(input);
+    }
+    const next: KycLinksConfig = {
+      poiUrl: input.poiUrl.trim(),
+      poaUrl: input.poaUrl.trim(),
+      updatedAt: new Date().toISOString(),
+      updatedBy: input.updatedBy ? input.updatedBy.trim() : null,
+    };
+    try {
+      await this.pool.execute(
+        `INSERT INTO app_settings (setting_key, setting_value, updated_at)
+         VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           setting_value = VALUES(setting_value),
+           updated_at = VALUES(updated_at)`,
+        ['kyc_links', JSON.stringify(next), next.updatedAt]
+      );
+      return next;
+    } catch (err) {
+      this.fallbackToLocal(err);
+      return this.localDb.setKycLinks(input);
     }
   }
 }

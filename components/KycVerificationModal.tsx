@@ -69,9 +69,14 @@ const formatDerivStatusLabel = (status?: string) => {
 export const KycVerificationModal: React.FC<KycVerificationModalProps> = ({ isOpen, onClose }) => {
   const {
     account,
+    clientId,
+    availableAccounts,
     accountStatus,
+    realAccountStatus,
     kycAuthStatus,
+    realKycAuthStatus,
     kycState,
+    kycLinks,
     accountSettings,
     residenceList,
     isKycLoading,
@@ -82,6 +87,17 @@ export const KycVerificationModal: React.FC<KycVerificationModalProps> = ({ isOp
     submitIdentityVerificationDocument,
     uploadKycDocument,
   } = useDeriv();
+
+  const realAccount = useMemo(
+    () =>
+      availableAccounts.find((a) => !a.is_virtual && a.currency === 'USD') ||
+      availableAccounts.find((a) => !a.is_virtual) ||
+      null,
+    [availableAccounts]
+  );
+
+  const effectiveStatus = account?.is_virtual ? realAccountStatus : (realAccountStatus || accountStatus);
+  const effectiveKycAuth = account?.is_virtual ? realKycAuthStatus : (realKycAuthStatus || kycAuthStatus);
 
   const [activeTab, setActiveTab] = useState<KycTab>('profile');
   const [showLegacyWsTools, setShowLegacyWsTools] = useState(false);
@@ -186,22 +202,22 @@ export const KycVerificationModal: React.FC<KycVerificationModalProps> = ({ isOp
   }, [supportedIdvDocs, idvDocType]);
 
   const poiStatus = String(
-    kycAuthStatus?.poi?.status ||
-    kycAuthStatus?.identity?.status ||
-    accountStatus?.authentication?.identity?.status ||
+    effectiveKycAuth?.poi?.status ||
+    effectiveKycAuth?.identity?.status ||
+    effectiveStatus?.authentication?.identity?.status ||
     'none'
   );
   const poaStatus = String(
-    kycAuthStatus?.poa?.status ||
-    kycAuthStatus?.document?.status ||
-    accountStatus?.authentication?.document?.status ||
+    effectiveKycAuth?.poa?.status ||
+    effectiveKycAuth?.document?.status ||
+    effectiveStatus?.authentication?.document?.status ||
     'none'
   );
-  const poiRejectedReasons: string[] = Array.isArray(kycAuthStatus?.poi?.last_rejected?.rejected_reasons)
-    ? kycAuthStatus.poi.last_rejected.rejected_reasons
+  const poiRejectedReasons: string[] = Array.isArray(effectiveKycAuth?.poi?.last_rejected?.rejected_reasons)
+    ? effectiveKycAuth.poi.last_rejected.rejected_reasons
     : [];
-  const poaRejectedReasons: string[] = Array.isArray(kycAuthStatus?.poa?.last_rejected?.rejected_reasons)
-    ? kycAuthStatus.poa.last_rejected.rejected_reasons
+  const poaRejectedReasons: string[] = Array.isArray(effectiveKycAuth?.poa?.last_rejected?.rejected_reasons)
+    ? effectiveKycAuth.poa.last_rejected.rejected_reasons
     : [];
 
   const kycEndpointRestricted = useMemo(() => {
@@ -391,19 +407,19 @@ export const KycVerificationModal: React.FC<KycVerificationModalProps> = ({ isOp
                     kycState
                   )}`}
                 >
-                  {account?.is_virtual
-                    ? 'Demo'
-                    : kycState === 'verified'
+                  {kycState === 'verified'
                     ? 'Verified'
                     : kycState === 'pending'
                     ? 'Pending'
                     : kycState === 'rejected'
                     ? 'Rejected'
+                    : kycState === 'loading'
+                    ? 'Checking...'
                     : 'Incomplete'}
                 </span>
               </div>
               <p className="text-[11px] text-gray-400">
-                Account <span className="font-mono text-gray-200">{account?.loginid || 'Not Connected'}</span> • Live Deriv Status Check
+                Client ID <span className="font-mono text-gray-200">{clientId || account?.loginid || 'Not Connected'}</span> • Real Account KYC Status
               </p>
             </div>
           </div>
@@ -466,14 +482,20 @@ export const KycVerificationModal: React.FC<KycVerificationModalProps> = ({ isOp
             </div>
           </div>
 
-          {/* Virtual Account Info Banner */}
+          {/* Demo Mode Context Banner (Always showing Real Account KYC) */}
           {account?.is_virtual && (
             <div className="p-3.5 rounded-2xl bg-blue-500/10 border border-blue-500/30 flex items-start gap-2.5 text-xs text-blue-100">
               <ShieldAlert className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
               <div>
-                <p className="font-bold text-blue-300">Demo Account Active</p>
+                <p className="font-bold text-blue-300">
+                  {realAccount
+                    ? `Demo Mode Active — Showing Real Account (${realAccount.loginid}) KYC`
+                    : 'Demo Mode Active — Create Real Account for KYC'}
+                </p>
                 <p className="text-[11px] text-blue-200/80 mt-0.5">
-                  Virtual demo accounts do not require KYC verification. Switch to your Real account (e.g. CR/MF) to check live KYC verification status.
+                  {realAccount
+                    ? `You are trading on Demo (${account.loginid}), while the status above reflects your live Real account (${realAccount.loginid}) POI/POA verification.`
+                    : 'You only have a Demo account right now. Create your Real USD account first, then complete POI and POA verification.'}
                 </p>
               </div>
             </div>
@@ -495,7 +517,7 @@ export const KycVerificationModal: React.FC<KycVerificationModalProps> = ({ isOp
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <a
-                href="https://app.deriv.com/account/proof-of-identity"
+                href={kycLinks.poiUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="py-2.5 px-3.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 transition-colors shadow-lg shadow-red-600/20"
@@ -505,7 +527,7 @@ export const KycVerificationModal: React.FC<KycVerificationModalProps> = ({ isOp
                 <ExternalLink className="w-3.5 h-3.5 shrink-0" />
               </a>
               <a
-                href="https://app.deriv.com/account/proof-of-address"
+                href={kycLinks.poaUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="py-2.5 px-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 transition-colors"

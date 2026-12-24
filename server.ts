@@ -1261,6 +1261,64 @@ async function startServer() {
     }
   });
 
+  // ============================================================================
+  // Configurable KYC Verification Links (POI & POA)
+  // ============================================================================
+  const getDefaultKycLinks = () => ({
+    poiUrl: (process.env.VITE_POI_KYC_URL || process.env.POI_KYC_URL || '').trim() || 'https://app.deriv.com/account/proof-of-identity',
+    poaUrl: (process.env.VITE_POA_KYC_URL || process.env.POA_KYC_URL || '').trim() || 'https://app.deriv.com/account/proof-of-address',
+  });
+
+  app.get("/api/kyc-links", async (_req: express.Request, res: express.Response) => {
+    try {
+      const stored = await db.getKycLinks();
+      const defaults = getDefaultKycLinks();
+      const poiUrl = validateSafeNavigationUrl(stored?.poiUrl) || defaults.poiUrl;
+      const poaUrl = validateSafeNavigationUrl(stored?.poaUrl) || defaults.poaUrl;
+      res.json({
+        success: true,
+        poiUrl,
+        poaUrl,
+        updatedAt: stored?.updatedAt || null,
+        updatedBy: stored?.updatedBy || null,
+      });
+    } catch (err: unknown) {
+      const defaults = getDefaultKycLinks();
+      res.json({
+        success: true,
+        poiUrl: defaults.poiUrl,
+        poaUrl: defaults.poaUrl,
+        updatedAt: null,
+        updatedBy: null,
+      });
+    }
+  });
+
+  app.put("/api/admin/kyc-links", requireAdminAuth, async (req: express.Request, res: express.Response) => {
+    const { poiUrl, poaUrl } = req.body || {};
+    const defaults = getDefaultKycLinks();
+    const rawPoi = typeof poiUrl === 'string' && poiUrl.trim() ? poiUrl.trim() : defaults.poiUrl;
+    const rawPoa = typeof poaUrl === 'string' && poaUrl.trim() ? poaUrl.trim() : defaults.poaUrl;
+
+    const safePoi = validateSafeNavigationUrl(rawPoi);
+    const safePoa = validateSafeNavigationUrl(rawPoa);
+
+    if (!safePoi || !safePoi.startsWith('https://')) {
+      return res.status(400).json({ success: false, error: 'Verify Identity (POI) link must be a valid https:// URL.' });
+    }
+    if (!safePoa || !safePoa.startsWith('https://')) {
+      return res.status(400).json({ success: false, error: 'Verify Address (POA) link must be a valid https:// URL.' });
+    }
+
+    try {
+      const adminUser = (req as express.Request & { adminUser?: string }).adminUser || 'admin';
+      const saved = await db.setKycLinks({ poiUrl: safePoi, poaUrl: safePoa, updatedBy: adminUser });
+      return res.json({ success: true, ...saved });
+    } catch (err: unknown) {
+      return res.status(500).json({ success: false, error: err instanceof Error ? err.message : 'Failed to save KYC links' });
+    }
+  });
+
   // Legacy welcome endpoint kept harmless for older client calls
   app.post("/api/send-welcome-message", (_req: express.Request, res: express.Response) => {
     res.json({ success: true });

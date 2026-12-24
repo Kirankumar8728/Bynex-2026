@@ -114,6 +114,13 @@ export interface AdminCredentialRecord {
   updatedAt: string;
 }
 
+export interface KycLinksConfig {
+  poiUrl: string;
+  poaUrl: string;
+  updatedAt: string;
+  updatedBy?: string | null;
+}
+
 interface DatabaseSchema {
   version: 2;
   balances: Record<string, BalanceRecord>;
@@ -125,6 +132,7 @@ interface DatabaseSchema {
   notifications: PushNotificationRecord[];
   emailBroadcasts: EmailBroadcastRecord[];
   adminCredential: AdminCredentialRecord | null;
+  kycLinks?: KycLinksConfig | null;
 }
 
 interface SessionEntry {
@@ -221,6 +229,7 @@ export class LocalDatabase {
       notifications: Array.isArray(loaded.notifications) ? loaded.notifications : [],
       emailBroadcasts: Array.isArray(loaded.emailBroadcasts) ? loaded.emailBroadcasts : [],
       adminCredential: loaded.adminCredential && typeof loaded.adminCredential === 'object' ? loaded.adminCredential : null,
+      kycLinks: loaded.kycLinks && typeof loaded.kycLinks === 'object' ? loaded.kycLinks : null,
     };
   }
 
@@ -902,6 +911,24 @@ export class LocalDatabase {
         updatedAt: new Date().toISOString(),
       };
       await this.persist();
+    });
+  }
+
+  getKycLinks(): KycLinksConfig | null {
+    return this.data.kycLinks ? { ...this.data.kycLinks } : null;
+  }
+
+  async setKycLinks(input: { poiUrl: string; poaUrl: string; updatedBy?: string | null }): Promise<KycLinksConfig> {
+    return this.runExclusive(async () => {
+      const next: KycLinksConfig = {
+        poiUrl: input.poiUrl.trim(),
+        poaUrl: input.poaUrl.trim(),
+        updatedAt: new Date().toISOString(),
+        updatedBy: input.updatedBy ? input.updatedBy.trim() : null,
+      };
+      this.data.kycLinks = next;
+      await this.persist();
+      return { ...next };
     });
   }
 }

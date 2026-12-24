@@ -23,6 +23,9 @@ import {
   WalletTransaction,
   WalletTransactionsResponse,
   PaymentAgent,
+  DEFAULT_POI_KYC_URL,
+  DEFAULT_POA_KYC_URL,
+  isDemoAccount,
 } from '../src/services/derivApiService';
 import {
   getInMemoryToken,
@@ -90,12 +93,19 @@ const useProvideDeriv = () => {
   const [proposalTrigger, setProposalTrigger] = useState(0);
   const [accountStatus, setAccountStatus] = useState<any>(null);
   const [isAccountStatusLoading, setIsAccountStatusLoading] = useState(false);
+  const [realAccountStatus, setRealAccountStatus] = useState<any>(null);
+  const [realKycAuthStatus, setRealKycAuthStatus] = useState<any>(null);
+  const [isRealAccountStatusLoading, setIsRealAccountStatusLoading] = useState(false);
   const [kycAuthStatus, setKycAuthStatus] = useState<any>(null);
   const [accountSettings, setAccountSettings] = useState<any>(null);
   const [residenceList, setResidenceList] = useState<any[]>([]);
   const [isKycLoading, setIsKycLoading] = useState(false);
   const [kycError, setKycError] = useState<string | null>(null);
   const [kycErrorCode, setKycErrorCode] = useState<string | null>(null);
+  const [kycLinks, setKycLinks] = useState<{ poiUrl: string; poaUrl: string }>({
+    poiUrl: DEFAULT_POI_KYC_URL,
+    poaUrl: DEFAULT_POA_KYC_URL,
+  });
   const [availableCurrencies, setAvailableCurrencies] = useState<string[]>([
     'USD', 'EUR', 'GBP', 'AUD', 'BTC', 'ETH', 'LTC', 'eUSDT', 'tUSDT', 'USDC', 'XRP'
   ]);
@@ -172,6 +182,9 @@ const useProvideDeriv = () => {
   const historyLoadingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastStatementAtRef = useRef<number>(0);
   const statementInFlightRef = useRef<boolean>(false);
+  const connectedAccountIdRef = useRef<string | null>(null);
+  const realKycFetchInFlightRef = useRef<string | null>(null);
+  const lastRealKycFetchedAtRef = useRef<number>(0);
   const pendingRpcRequestsRef = useRef<Map<number, {
     resolve: (data: any) => void;
     reject: (err: Error & { code?: string }) => void;
@@ -469,6 +482,7 @@ const useProvideDeriv = () => {
         console.log(`[DERIV] Connecting to authenticated WebSocket: ${authUrl.split('?')[0]}...`);
       }
       
+      connectedAccountIdRef.current = accountId;
       const socket = new WebSocket(authUrl);
       authWs.current = socket;
 
@@ -771,9 +785,17 @@ const useProvideDeriv = () => {
           case 'get_account_status':
             setIsAccountStatusLoading(false);
             setAccountStatus(data.get_account_status);
+            if (!isDemoAccount(connectedAccountIdRef.current || undefined)) {
+              setRealAccountStatus(data.get_account_status);
+              setIsRealAccountStatusLoading(false);
+              lastRealKycFetchedAtRef.current = Date.now();
+            }
             break;
           case 'kyc_auth_status':
             setKycAuthStatus(data.kyc_auth_status);
+            if (!isDemoAccount(connectedAccountIdRef.current || undefined)) {
+              setRealKycAuthStatus(data.kyc_auth_status);
+            }
             break;
           case 'get_settings':
             setAccountSettings(data.get_settings);
@@ -1201,6 +1223,8 @@ const useProvideDeriv = () => {
             currency: String(activeAccount.currency),
             email: storedEmail || String(activeAccount.email),
             is_virtual: Boolean(activeAccount.is_virtual),
+            ...(activeAccount.client_id ? { client_id: activeAccount.client_id } : {}),
+            ...(activeAccount.name ? { name: activeAccount.name } : {}),
           });
           setAccountStatus(null);
           connectAuth(accessToken, activeAccountId!);
@@ -1371,8 +1395,13 @@ const useProvideDeriv = () => {
     await performLogout();
 
     // 4. Reset React state
+    connectedAccountIdRef.current = null;
     setAccount(null);
     setAvailableAccounts([]);
+    setAccountStatus(null);
+    setRealAccountStatus(null);
+    setKycAuthStatus(null);
+    setRealKycAuthStatus(null);
     setIsReconnecting(false);
     setError(null);
 
@@ -1659,14 +1688,182 @@ const useProvideDeriv = () => {
     return updatedAccounts;
   }, [syncStoredAccounts]);
 
+  const realAccountObj = React.useMemo(
+    () =>
+      availableAccounts.find(acc => !acc.is_virtual && acc.currency === 'USD') ||
+      availableAccounts.find(acc => !acc.is_virtual) ||
+      null,
+    [availableAccounts]
+  );
+
+  const clientId = React.useMemo<string | null>(() => {
+    const fromAccounts =
+      account?.client_id ||
+      realAccountObj?.client_id ||
+      availableAccounts.find(a => Boolean(a.client_id))?.client_id;
+    if (fromAccounts) return String(fromAccounts);
+
+    const fromSettingsOrStatus =
+      accountSettings?.client_id ||
+      realAccountStatus?.client_id ||
+      accountStatus?.client_id;
+    if (fromSettingsOrStatus) return String(fromSettingsOrStatus);
+
+    const fromWalletTx = walletTransactions.find(
+      tx => tx.metadata?.source_client_id || tx.metadata?.destination_client_id
+    );
+    const walletClient = fromWalletTx?.metadata?.source_client_id || fromWalletTx?.metadata?.destination_client_id;
+    if (walletClient) return String(walletClient);
+
+    if (realAccountObj?.loginid) return realAccountObj.loginid;
+    return account?.loginid || null;
+  }, [account, realAccountObj, availableAccounts, accountSettings, realAccountStatus, accountStatus, walletTransactions]);
+
+  const refreshKycLinks = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/kyc-links?t=${Date.now()}`, {
+        headers: { 'Cache-Control': 'no-cache' },
+      });
+      if (!res.ok) return;
+      const json = await res.json();
+      const safePoi = validateSafeHttpsUrl(json?.poiUrl) || DEFAULT_POI_KYC_URL;
+      const safePoa = validateSafeHttpsUrl(json?.poaUrl) || DEFAULT_POA_KYC_URL;
+      setKycLinks({ poiUrl: safePoi, poaUrl: safePoa });
+    } catch {
+      // keep existing fallback URLs
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshKycLinks();
+    const onUpdated = () => {
+      void refreshKycLinks();
+    };
+    window.addEventListener('KYC_LINKS_UPDATED', onUpdated);
+    return () => window.removeEventListener('KYC_LINKS_UPDATED', onUpdated);
+  }, [refreshKycLinks]);
+
+  const fetchRealAccountStatus = useCallback(async (force: boolean = false) => {
+    const token = getInMemoryToken().accessToken;
+    const realLoginId = realAccountObj?.loginid;
+    if (!token || !realLoginId) {
+      setIsRealAccountStatusLoading(false);
+      if (!realLoginId) {
+        setRealAccountStatus(null);
+        setRealKycAuthStatus(null);
+      }
+      return null;
+    }
+
+    if (account && !account.is_virtual && account.loginid === realLoginId && authWs.current?.readyState === WebSocket.OPEN) {
+      setIsAccountStatusLoading(true);
+      setIsRealAccountStatusLoading(true);
+      authWs.current.send(JSON.stringify({ get_account_status: 1, req_id: nextReqId() }));
+      return realAccountStatus;
+    }
+
+    const now = Date.now();
+    if (!force && realKycFetchInFlightRef.current === realLoginId) {
+      return realAccountStatus;
+    }
+    if (!force && now - lastRealKycFetchedAtRef.current < 15000 && realAccountStatus) {
+      return realAccountStatus;
+    }
+
+    realKycFetchInFlightRef.current = realLoginId;
+    setIsRealAccountStatusLoading(true);
+
+    try {
+      const wsUrl = await getOtpUrl(realLoginId, token);
+      const fetched = await new Promise<any>((resolve) => {
+        let settled = false;
+        let tempWs: WebSocket | null = null;
+        const finish = (val: any) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (tempWs) {
+            tempWs.onopen = null;
+            tempWs.onmessage = null;
+            tempWs.onerror = null;
+            tempWs.onclose = null;
+            try {
+              if (tempWs.readyState === WebSocket.OPEN || tempWs.readyState === WebSocket.CONNECTING) {
+                tempWs.close(1000, 'Real KYC check complete');
+              }
+            } catch {
+              // ignore
+            }
+          }
+          resolve(val);
+        };
+
+        const timer = setTimeout(() => finish(null), 9000);
+        tempWs = new WebSocket(wsUrl);
+        tempWs.onopen = () => {
+          try {
+            tempWs?.send(JSON.stringify({ get_account_status: 1, req_id: 9001 }));
+          } catch {
+            finish(null);
+          }
+        };
+        tempWs.onmessage = (evt) => {
+          try {
+            const payload = JSON.parse(evt.data);
+            if (payload?.msg_type === 'get_account_status' && payload?.get_account_status) {
+              finish(payload.get_account_status);
+            } else if (payload?.error) {
+              finish(null);
+            }
+          } catch {
+            finish(null);
+          }
+        };
+        tempWs.onerror = () => finish(null);
+        tempWs.onclose = () => finish(null);
+      });
+
+      if (fetched) {
+        setRealAccountStatus(fetched);
+        lastRealKycFetchedAtRef.current = Date.now();
+      }
+      return fetched;
+    } catch {
+      return null;
+    } finally {
+      if (realKycFetchInFlightRef.current === realLoginId) {
+        realKycFetchInFlightRef.current = null;
+      }
+      setIsRealAccountStatusLoading(false);
+    }
+  }, [account, nextReqId, realAccountObj?.loginid, realAccountStatus]);
+
+  useEffect(() => {
+    if (account?.is_virtual && realAccountObj?.loginid) {
+      void fetchRealAccountStatus(false);
+    } else if (account?.is_virtual && !realAccountObj) {
+      setRealAccountStatus(null);
+      setRealKycAuthStatus(null);
+      setIsRealAccountStatusLoading(false);
+    }
+  }, [account?.loginid, account?.is_virtual, realAccountObj?.loginid, fetchRealAccountStatus]);
+
   const refreshAccountStatus = useCallback(() => {
+    if (account?.is_virtual) {
+      if (realAccountObj?.loginid) {
+        void fetchRealAccountStatus(true);
+        return true;
+      }
+      return false;
+    }
     if (authWs.current?.readyState !== WebSocket.OPEN) {
       return false;
     }
     setIsAccountStatusLoading(true);
+    setIsRealAccountStatusLoading(true);
     authWs.current.send(JSON.stringify({ get_account_status: 1, req_id: nextReqId() }));
     return true;
-  }, [nextReqId]);
+  }, [account?.is_virtual, fetchRealAccountStatus, nextReqId, realAccountObj?.loginid]);
 
   const sendAuthRpc = useCallback(<T = any>(payload: Record<string, unknown>, timeoutMs: number = 25000): Promise<T> => {
     return new Promise<T>((resolve, reject) => {
@@ -1693,6 +1890,26 @@ const useProvideDeriv = () => {
   }, [nextReqId]);
 
   const refreshKycDetails = useCallback(async () => {
+    if (account?.is_virtual) {
+      if (!realAccountObj?.loginid) {
+        setKycError('Create your Real Deriv account first to verify POI/POA and check live KYC status.');
+        return null;
+      }
+      setIsKycLoading(true);
+      setKycError(null);
+      setKycErrorCode(null);
+      try {
+        const fetchedStatus = await fetchRealAccountStatus(true);
+        return {
+          accountStatus: fetchedStatus || realAccountStatus,
+          kycAuthStatus: realKycAuthStatus,
+          accountSettings,
+        };
+      } finally {
+        setIsKycLoading(false);
+      }
+    }
+
     if (authWs.current?.readyState !== WebSocket.OPEN) {
       setKycError('Connect your Real Deriv account to check live KYC verification status.');
       return null;
@@ -1719,9 +1936,12 @@ const useProvideDeriv = () => {
 
       if (statusRes.status === 'fulfilled' && statusRes.value?.get_account_status) {
         setAccountStatus(statusRes.value.get_account_status);
+        setRealAccountStatus(statusRes.value.get_account_status);
+        lastRealKycFetchedAtRef.current = Date.now();
       }
       if (kycRes.status === 'fulfilled' && kycRes.value?.kyc_auth_status) {
         setKycAuthStatus(kycRes.value.kyc_auth_status);
+        setRealKycAuthStatus(kycRes.value.kyc_auth_status);
       }
       if (settingsRes.status === 'fulfilled' && settingsRes.value?.get_settings) {
         setAccountSettings(settingsRes.value.get_settings);
@@ -1750,7 +1970,7 @@ const useProvideDeriv = () => {
     } finally {
       setIsKycLoading(false);
     }
-  }, [accountSettings, accountStatus, kycAuthStatus, residenceList.length, sendAuthRpc]);
+  }, [account?.is_virtual, accountSettings, accountStatus, fetchRealAccountStatus, kycAuthStatus, realAccountObj?.loginid, realAccountStatus, realKycAuthStatus, residenceList.length, sendAuthRpc]);
 
   const updateKycSettings = useCallback(async (fields: Record<string, unknown>) => {
     setIsKycLoading(true);
@@ -1897,29 +2117,34 @@ const useProvideDeriv = () => {
     }
   }, [nextReqId, refreshKycDetails]);
 
-  const kycState = React.useMemo<'verified' | 'pending' | 'rejected' | 'unverified' | 'demo' | 'loading'>(() => {
+  const kycState = React.useMemo<'verified' | 'pending' | 'rejected' | 'unverified' | 'loading'>(() => {
     if (!account) return 'unverified';
-    if (account.is_virtual) return 'demo';
-    if (isAccountStatusLoading && !accountStatus && !kycAuthStatus) return 'loading';
-    if (!accountStatus && !kycAuthStatus) return 'unverified';
+    if (account.is_virtual && !realAccountObj) return 'unverified';
+
+    const effectiveStatus = account.is_virtual ? realAccountStatus : (realAccountStatus || accountStatus);
+    const effectiveKycAuth = account.is_virtual ? realKycAuthStatus : (realKycAuthStatus || kycAuthStatus);
+    const loadingNow = account.is_virtual ? isRealAccountStatusLoading : isAccountStatusLoading;
+
+    if (loadingNow && !effectiveStatus && !effectiveKycAuth) return 'loading';
+    if (!effectiveStatus && !effectiveKycAuth) return 'unverified';
 
     const identityStatus = String(
-      kycAuthStatus?.poi?.status ||
-      kycAuthStatus?.identity?.status ||
-      accountStatus?.authentication?.identity?.status ||
+      effectiveKycAuth?.poi?.status ||
+      effectiveKycAuth?.identity?.status ||
+      effectiveStatus?.authentication?.identity?.status ||
       'none'
     ).toLowerCase();
     const docStatus = String(
-      kycAuthStatus?.poa?.status ||
-      kycAuthStatus?.document?.status ||
-      accountStatus?.authentication?.document?.status ||
+      effectiveKycAuth?.poa?.status ||
+      effectiveKycAuth?.document?.status ||
+      effectiveStatus?.authentication?.document?.status ||
       'none'
     ).toLowerCase();
     const needsVerification =
-      accountStatus?.authentication?.needs_verification === 1 ||
-      accountStatus?.prompt_client_to_authenticate === 1;
-    const statusFlags: string[] = Array.isArray(accountStatus?.status)
-      ? accountStatus.status.map((s: unknown) => String(s).toLowerCase())
+      effectiveStatus?.authentication?.needs_verification === 1 ||
+      effectiveStatus?.prompt_client_to_authenticate === 1;
+    const statusFlags: string[] = Array.isArray(effectiveStatus?.status)
+      ? effectiveStatus.status.map((s: unknown) => String(s).toLowerCase())
       : [];
 
     if (identityStatus === 'rejected' || docStatus === 'rejected') return 'rejected';
@@ -1931,7 +2156,7 @@ const useProvideDeriv = () => {
     }
     if (identityStatus === 'pending' || docStatus === 'pending') return 'pending';
     return 'unverified';
-  }, [account, accountStatus, kycAuthStatus, isAccountStatusLoading]);
+  }, [account, realAccountObj, realAccountStatus, realKycAuthStatus, accountStatus, kycAuthStatus, isAccountStatusLoading, isRealAccountStatusLoading]);
 
   const createNewRealAccount = useCallback(async (currency: string = 'USD') => {
     const token = getInMemoryToken().accessToken;
@@ -2203,7 +2428,8 @@ const useProvideDeriv = () => {
     isConnected, 
     isReconnecting,
     isTrading, 
-    account, 
+    account,
+    clientId,
     availableAccounts,
     lastTick, 
     markets,
@@ -2211,9 +2437,13 @@ const useProvideDeriv = () => {
     history,
     openPositions,
     accountStatus,
-    isAccountStatusLoading,
+    realAccountStatus,
+    isAccountStatusLoading: account?.is_virtual ? isRealAccountStatusLoading : isAccountStatusLoading,
     kycState,
     kycAuthStatus,
+    realKycAuthStatus,
+    kycLinks,
+    refreshKycLinks,
     accountSettings,
     residenceList,
     isKycLoading,

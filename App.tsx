@@ -324,9 +324,15 @@ const App: React.FC = () => {
   const [showGuideModal, setShowGuideModal] = useState(false);
   const [showKycModal, setShowKycModal] = useState(false);
   const [showInAppKycModal, setShowInAppKycModal] = useState(false);
+  const [showDepositPromptModal, setShowDepositPromptModal] = useState(false);
+  const [depositPromptTick, setDepositPromptTick] = useState(0);
+  const [copiedClientId, setCopiedClientId] = useState(false);
+  const hasShownDepositPromptRef = useRef(false);
+  const depositPromptTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [isCreatingRealAccount, setIsCreatingRealAccount] = useState(false);
   const [isSyncingAccounts, setIsSyncingAccounts] = useState(false);
   const [dismissedRealBanner, setDismissedRealBanner] = useState(false);
+  const [realAccountSetupPrompt, setRealAccountSetupPrompt] = useState<{ message: string } | null>(null);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     const saved = localStorage.getItem('theme');
     if (saved) return saved as 'light' | 'dark';
@@ -349,7 +355,8 @@ const App: React.FC = () => {
     isConnected, 
     isReconnecting,
     isTrading, 
-    account, 
+    account,
+    clientId,
     availableAccounts,
     lastTick, 
     markets,
@@ -359,6 +366,7 @@ const App: React.FC = () => {
     openPositions,
     accountStatus,
     kycState,
+    kycLinks,
     isAccountStatusLoading,
     sellErrors,
     error,
@@ -384,9 +392,15 @@ const App: React.FC = () => {
     setOnTradeClosed
   } = useDeriv();
 
+  const realAccount = useMemo(
+    () =>
+      availableAccounts.find(acc => !acc.is_virtual && acc.currency === 'USD') ||
+      availableAccounts.find(acc => !acc.is_virtual),
+    [availableAccounts]
+  );
+
   const isKycVerified = useMemo(() => {
     if (!account) return false;
-    if (account.is_virtual) return true;
     return kycState === 'verified';
   }, [account, kycState]);
 
@@ -654,14 +668,9 @@ const App: React.FC = () => {
     return () => clearTimeout(timer);
   }, [isAdminRoute]);
 
-  // Recurring 30-Minute KYC Verification Reminder Popup
+  // Recurring 30-Minute KYC Verification Reminder Popup (checks Real account KYC even while in Demo)
   useEffect(() => {
-    if (!account || account.is_virtual) {
-      setShowKycModal(false);
-      return;
-    }
-
-    if (isKycVerified) {
+    if (!account || !realAccount || isKycVerified) {
       setShowKycModal(false);
       return;
     }
@@ -670,26 +679,88 @@ const App: React.FC = () => {
     const lastShownStr = localStorage.getItem('kyc_popup_last_shown');
     const nowTs = Date.now();
 
-    // Check if 30 mins have elapsed since last popup
     if (!lastShownStr || nowTs - parseInt(lastShownStr, 10) >= THIRTY_MINS) {
       const initialTimer = setTimeout(() => {
         setShowKycModal(true);
         localStorage.setItem('kyc_popup_last_shown', String(Date.now()));
-      }, 3000); // 3 sec initial delay
+      }, 3500);
 
       return () => clearTimeout(initialTimer);
     }
 
-    // Set interval for every 30 minutes
     const interval = setInterval(() => {
-      if (!isKycVerified && account && !account.is_virtual) {
+      if (!isKycVerified && account && realAccount) {
         setShowKycModal(true);
         localStorage.setItem('kyc_popup_last_shown', String(Date.now()));
       }
     }, THIRTY_MINS);
 
     return () => clearInterval(interval);
-  }, [account, isKycVerified]);
+  }, [account, realAccount, isKycVerified]);
+
+  // Random-interval Deposit Prompt when Real account signup & KYC are complete and balance is 0
+  const needsRealDepositPrompt = useMemo(() => {
+    if (isAdminRoute || !account || !realAccount || !isKycVerified) return false;
+    const realBal = Number(realAccount.balance ?? 0);
+    const activeBal = account.is_virtual ? realBal : Number(account.balance ?? 0);
+    return realBal <= 0 && activeBal <= 0;
+  }, [isAdminRoute, account, realAccount, isKycVerified]);
+
+  useEffect(() => {
+    if (depositPromptTimerRef.current) {
+      clearTimeout(depositPromptTimerRef.current);
+      depositPromptTimerRef.current = null;
+    }
+
+    if (!needsRealDepositPrompt) {
+      setShowDepositPromptModal(false);
+      return;
+    }
+
+    if (showDepositPromptModal) {
+      return;
+    }
+
+    const delayMs = hasShownDepositPromptRef.current
+      ? 45000 + Math.floor(Math.random() * 75000) // Repeat after random 45s-120s
+      : 18000 + Math.floor(Math.random() * 24000); // Initial prompt after random 18s-42s
+
+    depositPromptTimerRef.current = setTimeout(() => {
+      const otherModalOpen =
+        showKycModal ||
+        showInAppKycModal ||
+        showEmailOptInModal ||
+        showLoginModal ||
+        showDemoWarning ||
+        currentView === AppView.CASHIER;
+
+      if (otherModalOpen) {
+        // Reschedule quietly after a shorter random window if user is busy in another dialog/cashier
+        setDepositPromptTick((prev) => prev + 1);
+        return;
+      }
+
+      hasShownDepositPromptRef.current = true;
+      setShowDepositPromptModal(true);
+    }, delayMs);
+
+    return () => {
+      if (depositPromptTimerRef.current) {
+        clearTimeout(depositPromptTimerRef.current);
+        depositPromptTimerRef.current = null;
+      }
+    };
+  }, [
+    needsRealDepositPrompt,
+    showDepositPromptModal,
+    depositPromptTick,
+    showKycModal,
+    showInAppKycModal,
+    showEmailOptInModal,
+    showLoginModal,
+    showDemoWarning,
+    currentView,
+  ]);
 
 
 
@@ -819,7 +890,6 @@ const App: React.FC = () => {
     return p?.barrier;
   }, [proposals, openPositions, tradeType]);
 
-  const realAccount = availableAccounts.find(acc => !acc.is_virtual && acc.currency === 'USD') || availableAccounts.find(acc => !acc.is_virtual);
   const referralLink = realAccount ? (typeof window !== 'undefined' && window.location.origin ? `${window.location.origin}/?startapp=${realAccount.loginid}` : `https://t.me/bynextraderreferbot/refer?startapp=${realAccount.loginid}`) : 'Real Account Required';
 
   const handleSyncAccounts = useCallback(async () => {
@@ -827,18 +897,25 @@ const App: React.FC = () => {
     setIsSyncingAccounts(true);
     try {
       const list = await refreshAccounts();
-      const foundReal = list.find(a => !a.is_virtual);
-      if (foundReal && account.is_virtual) {
-        setCustomAlert(`Real account (${foundReal.loginid}) synced! Tap it in your Account Menu or banner to switch.`);
+      const foundReal = list.find(a => !a.is_virtual && a.currency === 'USD') || list.find(a => !a.is_virtual);
+      if (foundReal) {
+        setRealAccountSetupPrompt(null);
+        if (account.is_virtual) {
+          await switchAccount(foundReal.loginid);
+          setShowAccountMenu(false);
+          setCustomAlert(`Real account (${foundReal.loginid}) synced and activated! Complete KYC verification if not already verified.`);
+        } else {
+          setCustomAlert(`Synced ${list.length} Deriv account(s). Real account (${foundReal.loginid}) is active.`);
+        }
       } else {
-        setCustomAlert(`Synced ${list.length} Deriv account(s).`);
+        setCustomAlert('No Real account found yet. Finish setting up your Real account on Deriv Dashboard, then tap Sync (or Re-login if you just created it).');
       }
     } catch (e: unknown) {
       setCustomAlert(e instanceof Error ? e.message : 'Unable to sync accounts right now.');
     } finally {
       setIsSyncingAccounts(false);
     }
-  }, [account, refreshAccounts]);
+  }, [account, refreshAccounts, switchAccount]);
 
   const handleCreateOrOpenRealAccount = useCallback(async () => {
     if (!account) {
@@ -856,19 +933,17 @@ const App: React.FC = () => {
       await createNewRealAccount('USD');
       setShowAccountMenu(false);
       setShowDemoWarning(false);
+      setRealAccountSetupPrompt(null);
       setCustomAlert('Your Real USD Account is ready! Complete KYC verification to unlock full deposits & withdrawals.');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : '';
-      // If Deriv requires profile details before API real account creation, guide user cleanly to official portal
+      // If Deriv requires profile details before API real account creation, show an interactive step-by-step modal
+      // with a direct user-clicked link (never blocked by popup blockers) and Sync / Re-login actions.
       setShowDemoWarning(false);
-      setCustomAlert(
-        `${msg ? `${msg}. ` : ''}Complete your Real Account registration on Deriv Dashboard (opening in a new tab), then return and tap "Sync Accounts".`
-      );
-      const link = document.createElement('a');
-      link.href = 'https://home.deriv.com/dashboard';
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      link.click();
+      setShowAccountMenu(false);
+      setRealAccountSetupPrompt({
+        message: msg || 'Deriv requires your personal details (name, date of birth, address) to activate your first Real account.',
+      });
     } finally {
       setIsCreatingRealAccount(false);
     }
@@ -1942,24 +2017,53 @@ const App: React.FC = () => {
                   </h3>
                   
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="p-3 bg-white/5 rounded-2xl border border-white/5">
-                      <p className="text-[10px] font-black text-gray-500 uppercase">Deriv Registered Email</p>
-                      <p className="text-xs font-black text-white mt-0.5">{account.email}</p>
+                    <div className="p-3 bg-white/5 rounded-2xl border border-white/5 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-black text-gray-500 uppercase">Client ID</p>
+                        <p className="text-xs font-mono font-black text-emerald-400 mt-0.5 truncate">
+                          {clientId || account.loginid}
+                        </p>
+                        <p className="text-[9px] text-gray-500 mt-0.5">
+                          {realAccount ? 'Deriv Real Client Identifier' : 'Active Demo Client Identifier'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const val = clientId || account.loginid;
+                          if (!val) return;
+                          navigator.clipboard?.writeText(val);
+                          setCopiedClientId(true);
+                          setTimeout(() => setCopiedClientId(false), 1800);
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[9px] font-black uppercase text-gray-200 flex items-center gap-1 shrink-0"
+                      >
+                        <Copy className="w-3 h-3" />
+                        <span>{copiedClientId ? 'Copied' : 'Copy'}</span>
+                      </button>
                     </div>
 
                     <div className="p-3 bg-white/5 rounded-2xl border border-white/5">
                       <p className="text-[10px] font-black text-gray-500 uppercase">Active Login ID</p>
-                      <p className="text-xs font-mono font-black text-emerald-400 mt-0.5">{account.loginid}</p>
+                      <p className="text-xs font-mono font-black text-white mt-0.5">{account.loginid}</p>
+                      <p className="text-[9px] text-gray-500 mt-0.5">
+                        {account.is_virtual ? 'Currently trading on Virtual Demo' : 'Currently trading on Live Real'}
+                      </p>
+                    </div>
+
+                    <div className="p-3 bg-white/5 rounded-2xl border border-white/5">
+                      <p className="text-[10px] font-black text-gray-500 uppercase">Deriv Registered Email</p>
+                      <p className="text-xs font-black text-white mt-0.5 break-all">{account.email || 'Connected via Deriv OAuth'}</p>
                     </div>
 
                     <div className="p-3 bg-white/5 rounded-2xl border border-white/5">
                       <p className="text-[10px] font-black text-gray-500 uppercase">Account Wallet Type</p>
                       <p className="text-xs font-black text-white mt-0.5">
-                        {account.is_virtual ? 'Virtual Demo USD Wallet' : 'Real Fiat USD Trading Wallet'}
+                        {account.is_virtual ? 'Virtual Demo USD Wallet' : `Real ${account.currency || 'USD'} Trading Wallet`}
                       </p>
                     </div>
 
-                    <div className="p-3 bg-white/5 rounded-2xl border border-white/5 flex items-center justify-between">
+                    <div className="p-3 bg-white/5 rounded-2xl border border-white/5 flex items-center justify-between sm:col-span-2">
                       <div>
                         <p className="text-[10px] font-black text-gray-500 uppercase">Wallet Balance</p>
                         <p className="text-xs font-mono font-black text-emerald-400 mt-0.5">
@@ -2020,25 +2124,28 @@ const App: React.FC = () => {
                   </div>
                 )}
 
-                {/* Live Deriv KYC Verification Status Card */}
+                {/* Live Deriv Real KYC Verification Status Card (Always shows Real KYC even in Demo mode) */}
                 <div className="p-5 bg-[#141922] rounded-3xl border border-white/10 space-y-3 shadow-lg">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <h3 className="text-xs font-black uppercase text-gray-400 tracking-wider flex items-center gap-2">
                       <Lock className="w-4 h-4 text-blue-400" />
-                      KYC Verification Status
+                      <span>Real Account KYC Status</span>
+                      {account.is_virtual && (
+                        <span className="text-[9px] font-bold px-2 py-0.5 rounded bg-yellow-500/15 text-yellow-300 border border-yellow-500/30">
+                          Viewing From Demo
+                        </span>
+                      )}
                     </h3>
                     <span className={`px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider ${
-                      account.is_virtual
-                        ? 'bg-blue-500/20 text-blue-400 border border-blue-500/30'
-                        : kycState === 'verified'
+                      kycState === 'verified'
                         ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
                         : kycState === 'rejected'
                         ? 'bg-red-500/20 text-red-400 border border-red-500/30'
+                        : kycState === 'pending'
+                        ? 'bg-blue-500/20 text-blue-300 border border-blue-500/30'
                         : 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
                     }`}>
-                      {account.is_virtual
-                        ? 'Demo Mode Active'
-                        : kycState === 'verified'
+                      {kycState === 'verified'
                         ? 'Verified'
                         : kycState === 'pending'
                         ? 'Pending Review'
@@ -2050,36 +2157,38 @@ const App: React.FC = () => {
                     </span>
                   </div>
 
-                  <div className="p-4 bg-white/5 rounded-2xl border border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <p className="text-[10px] font-black text-gray-400 uppercase">Proof of Identity (Deriv Live Status)</p>
-                      <p className={`text-sm font-black mt-0.5 ${
-                        account.is_virtual || kycState === 'verified'
-                          ? 'text-emerald-400'
-                          : kycState === 'rejected'
-                          ? 'text-red-400'
-                          : 'text-amber-400'
-                      }`}>
-                        {account.is_virtual
-                          ? 'Verified for Virtual Trading'
-                          : kycState === 'verified'
-                          ? 'Verified'
-                          : kycState === 'pending'
-                          ? 'Pending Verification Review'
-                          : kycState === 'rejected'
-                          ? 'Verification Rejected — Resubmit Required'
-                          : 'Complete KYC'}
-                      </p>
-                      <p className="text-[10px] text-gray-400 mt-1">
-                        {account.is_virtual
-                          ? 'Demo accounts allow instant paper trading without mandatory KYC.'
-                          : kycState === 'verified'
-                          ? 'Deriv has verified your identity. Full cashier deposits, P2P, and withdrawals are unlocked.'
-                          : 'Checked live against Deriv API. Complete your KYC directly in-app, then re-check status.'}
-                      </p>
-                    </div>
+                  <div className="p-4 bg-white/5 rounded-2xl border border-white/5 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <p className="text-[10px] font-black text-gray-400 uppercase">
+                          Proof of Identity &amp; Address ({realAccount ? realAccount.loginid : 'Real Account'})
+                        </p>
+                        <p className={`text-sm font-black mt-0.5 ${
+                          kycState === 'verified'
+                            ? 'text-emerald-400'
+                            : kycState === 'rejected'
+                            ? 'text-red-400'
+                            : 'text-amber-400'
+                        }`}>
+                          {kycState === 'verified'
+                            ? 'Verified'
+                            : kycState === 'pending'
+                            ? 'Pending Verification Review'
+                            : kycState === 'rejected'
+                            ? 'Verification Rejected — Resubmit Required'
+                            : kycState === 'loading'
+                            ? 'Checking Real Account KYC...'
+                            : 'Complete KYC'}
+                        </p>
+                        <p className="text-[10px] text-gray-400 mt-1">
+                          {!realAccount
+                            ? 'No Real account created yet. Create a Real USD account and verify POI/POA on Deriv to unlock live deposits & withdrawals.'
+                            : kycState === 'verified'
+                            ? 'Deriv has verified your Real account identity. Full cashier deposits, P2P, and withdrawals are unlocked.'
+                            : 'Checked live against your Real Deriv account. Complete Verify Identity (POI) and Verify Address (POA), then re-check status.'}
+                        </p>
+                      </div>
 
-                    {!account.is_virtual && (
                       <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
                         {kycState !== 'verified' && (
                           <button
@@ -2098,6 +2207,29 @@ const App: React.FC = () => {
                           <RefreshCw className={`w-3.5 h-3.5 ${isAccountStatusLoading ? 'animate-spin' : ''}`} />
                           <span>Re-check KYC Status</span>
                         </button>
+                      </div>
+                    </div>
+
+                    {kycState !== 'verified' && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-white/5">
+                        <a
+                          href={kycLinks.poiUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="py-2 px-3 rounded-xl bg-red-600/15 hover:bg-red-600/25 border border-red-500/30 text-red-200 text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors"
+                        >
+                          <span>Verify Identity (POI)</span>
+                          <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                        </a>
+                        <a
+                          href={kycLinks.poaUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="py-2 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-gray-200 text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors"
+                        >
+                          <span>Verify Address (POA)</span>
+                          <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                        </a>
                       </div>
                     )}
                   </div>
@@ -2398,6 +2530,84 @@ const App: React.FC = () => {
       </AnimatePresence>
 
       <AnimatePresence>
+        {realAccountSetupPrompt && (
+          <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-[265] flex items-center justify-center p-4" onClick={() => setRealAccountSetupPrompt(null)}>
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 12 }}
+              onClick={e => e.stopPropagation()}
+              className="bg-[#141922] border border-emerald-500/30 p-6 rounded-3xl max-w-md w-full space-y-4 shadow-2xl relative overflow-hidden"
+            >
+              <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-emerald-500 to-amber-500" />
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+                    <Zap className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-black uppercase text-white">Complete Real Account Setup</h3>
+                    <p className="text-[11px] font-bold text-emerald-400">Demo Account Active • Upgrade to Real USD</p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setRealAccountSetupPrompt(null)}
+                  className="p-2 bg-white/5 hover:bg-white/10 rounded-xl text-gray-400 hover:text-white transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-200 leading-relaxed">
+                {realAccountSetupPrompt.message}
+              </div>
+
+              <div className="p-3.5 rounded-2xl bg-black/40 border border-white/10 space-y-2 text-xs text-gray-300">
+                <p className="font-black text-white uppercase text-[10px] tracking-wider">How to finish in 3 steps:</p>
+                <p>1. Open <span className="text-white font-bold">Deriv Dashboard</span> and create your Real USD account (enter name, DOB, and address).</p>
+                <p>2. Return to this tab and tap <span className="text-emerald-400 font-bold">Sync Accounts Now</span> to detect &amp; switch into your Real account.</p>
+                <p>3. If Deriv still needs a fresh session token, tap <span className="text-white font-bold">Re-login with Deriv</span>.</p>
+              </div>
+
+              <div className="space-y-2.5 pt-1">
+                <a
+                  href="https://home.deriv.com/dashboard"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full py-3 bg-emerald-500 hover:bg-emerald-400 text-black rounded-xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all shadow-lg shadow-emerald-500/20"
+                >
+                  <span>1. Open Deriv Dashboard</span>
+                  <ExternalLink className="w-4 h-4" />
+                </a>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleSyncAccounts()}
+                    disabled={isSyncingAccounts}
+                    className="py-2.5 bg-white/10 hover:bg-white/15 disabled:opacity-60 border border-white/10 text-white rounded-xl font-black text-[11px] uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isSyncingAccounts ? 'animate-spin' : ''}`} />
+                    <span>{isSyncingAccounts ? 'Syncing...' : '2. Sync Accounts'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRealAccountSetupPrompt(null);
+                      void login();
+                    }}
+                    className="py-2.5 bg-white/5 hover:bg-white/10 border border-white/10 text-gray-200 rounded-xl font-black text-[11px] uppercase tracking-wider transition-all"
+                  >
+                    Re-login with Deriv
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
         {showDemoWarning && (
           <motion.div 
             initial={{ opacity: 0 }}
@@ -2540,16 +2750,20 @@ const App: React.FC = () => {
               </div>
 
               <p className="text-xs text-gray-300 leading-relaxed font-medium">
-                Your Real Account (<code className="text-emerald-400 font-mono font-bold">{account?.loginid}</code>) requires Proof of Identity (POI) verification on Deriv to unlock full cashier deposits, P2P trading, and instant bank withdrawals.
+                Your Real Account (<code className="text-emerald-400 font-mono font-bold">{realAccount?.loginid || account?.loginid}</code>) requires Proof of Identity (POI) and Proof of Address (POA) verification on Deriv to unlock full cashier deposits, P2P trading, and instant bank withdrawals.
               </p>
 
               <div className="p-3.5 bg-white/5 border border-white/10 rounded-2xl space-y-2 text-[11px] font-bold text-gray-300">
+                <div className="flex items-center justify-between">
+                  <span className="text-gray-400 uppercase">Client ID:</span>
+                  <span className="text-emerald-400 font-mono">{clientId || realAccount?.loginid || account?.loginid || 'Deriv User'}</span>
+                </div>
                 <div className="flex items-center justify-between">
                   <span className="text-gray-400 uppercase">Registered Email:</span>
                   <span className="text-white font-mono">{account?.email || 'Deriv User'}</span>
                 </div>
                 <div className="flex items-center justify-between">
-                  <span className="text-gray-400 uppercase">KYC Identity Status:</span>
+                  <span className="text-gray-400 uppercase">Real KYC Status:</span>
                   <span className={`uppercase font-black px-2 py-0.5 rounded border ${
                     kycState === 'verified'
                       ? 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20'
@@ -2586,6 +2800,91 @@ const App: React.FC = () => {
 
                 <button
                   onClick={() => setShowKycModal(false)}
+                  className="w-full py-3 bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white rounded-2xl font-black text-xs uppercase tracking-wider transition-colors"
+                >
+                  Remind Me Later
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Random-Interval Deposit Reminder Modal when Real Account Signup + KYC Verified with Zero Balance */}
+      <AnimatePresence>
+        {showDepositPromptModal && realAccount && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/85 backdrop-blur-md z-[305] flex items-center justify-center p-4"
+            onClick={() => setShowDepositPromptModal(false)}
+          >
+            <motion.div
+              initial={{ scale: 0.92, opacity: 0, y: 16 }}
+              animate={{ scale: 1, opacity: 1, y: 0 }}
+              exit={{ scale: 0.92, opacity: 0, y: 16 }}
+              className="w-full max-w-md bg-[#141922] border border-emerald-500/35 rounded-3xl p-6 space-y-5 shadow-2xl relative overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-emerald-500 via-teal-400 to-red-500" />
+              <button
+                type="button"
+                onClick={() => setShowDepositPromptModal(false)}
+                className="absolute top-4 right-4 p-2 bg-white/5 hover:bg-white/10 rounded-full text-gray-400 hover:text-white transition-colors"
+                aria-label="Dismiss deposit reminder"
+              >
+                <X className="w-5 h-5" />
+              </button>
+
+              <div className="flex items-center gap-3">
+                <div className="w-12 h-12 bg-emerald-500/15 border border-emerald-500/30 rounded-2xl flex items-center justify-center text-emerald-400 shrink-0">
+                  <Wallet className="w-6 h-6" />
+                </div>
+                <div>
+                  <span className="px-2 py-0.5 bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 font-black text-[9px] uppercase tracking-wider rounded-md">
+                    KYC Verified • Live Account Ready
+                  </span>
+                  <h3 className="text-lg font-black text-white italic uppercase mt-0.5">
+                    Fund Your Real Account
+                  </h3>
+                </div>
+              </div>
+
+              <p className="text-xs text-gray-300 leading-relaxed">
+                Your Real account (<code className="text-emerald-400 font-mono font-bold">{realAccount.loginid}</code>) is verified and ready for live markets, but its current balance is{' '}
+                <span className="text-white font-black">0.00 {realAccount.currency || 'USD'}</span>. Deposit funds now to start live trading.
+              </p>
+
+              <div className="p-3.5 bg-white/5 border border-white/10 rounded-2xl space-y-1.5 text-[11px] font-bold text-gray-300">
+                <div className="flex items-center justify-between">
+                  <span className="text-gray-400 uppercase">Client ID:</span>
+                  <span className="text-emerald-400 font-mono">{clientId || realAccount.loginid}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-gray-400 uppercase">Real Balance:</span>
+                  <span className="text-amber-300 font-mono">0.00 {realAccount.currency || 'USD'}</span>
+                </div>
+              </div>
+
+              <div className="space-y-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setShowDepositPromptModal(false);
+                    if (account?.is_virtual && realAccount?.loginid) {
+                      await switchAccount(realAccount.loginid);
+                    }
+                    setCurrentView(AppView.CASHIER);
+                  }}
+                  className="w-full py-3.5 bg-emerald-500 hover:bg-emerald-400 text-black rounded-2xl font-black text-xs uppercase tracking-wider shadow-lg shadow-emerald-500/20 transition-all flex items-center justify-center gap-2"
+                >
+                  <ArrowUpRight className="w-4 h-4" />
+                  <span>Deposit Now</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowDepositPromptModal(false)}
                   className="w-full py-3 bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white rounded-2xl font-black text-xs uppercase tracking-wider transition-colors"
                 >
                   Remind Me Later
@@ -2870,6 +3169,7 @@ const App: React.FC = () => {
                       <div className="text-left">
                         <p className="text-[9px] font-black text-gray-500 uppercase">Logged in as</p>
                         <p className="text-sm font-black text-white">{account.loginid || 'Trader'}</p>
+                        <p className="text-[10px] font-mono text-emerald-400">Client ID: {clientId || account.loginid}</p>
                       </div>
                     </div>
                     <button
@@ -2907,7 +3207,16 @@ const App: React.FC = () => {
                         const liveAcc = availableAccounts.find((a: any) => a.loginid === acc.id);
                         const isVirtual = isDemoAccount(acc.id, undefined, acc.is_virtual);
                         const isActive = account?.loginid === acc.id;
-                        const kycDone = isActive && kycState === 'verified';
+                        const realKycLabel =
+                          kycState === 'verified'
+                            ? 'Verified'
+                            : kycState === 'pending'
+                            ? 'Pending Review'
+                            : kycState === 'rejected'
+                            ? 'Rejected'
+                            : kycState === 'loading'
+                            ? 'Checking KYC...'
+                            : 'Complete KYC';
                         return (
                           <button 
                             key={acc.id}
@@ -2937,8 +3246,8 @@ const App: React.FC = () => {
                                 <p className="text-[10px] font-bold text-gray-400 mt-0.5 flex items-center gap-1.5">
                                   <span>{isVirtual ? 'Virtual USD' : `Real ${acc.currency || 'USD'} Wallet`}</span>
                                   <span className="text-gray-600">•</span>
-                                  <span className={isVirtual ? 'text-blue-400 font-bold' : (kycDone ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold')}>
-                                    {isVirtual ? 'Demo Mode' : (kycDone ? 'Verified' : isActive ? 'Complete KYC' : 'Real Account')}
+                                  <span className={kycState === 'verified' ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
+                                    {isVirtual ? `Real KYC: ${realKycLabel}` : realKycLabel}
                                   </span>
                                 </p>
                               </div>
@@ -2955,15 +3264,26 @@ const App: React.FC = () => {
                     })()}
 
                     {!realAccount ? (
-                      <button
-                        onClick={handleCreateOrOpenRealAccount}
-                        disabled={isCreatingRealAccount}
-                        className="w-full py-3.5 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-black rounded-2xl font-black text-xs uppercase flex items-center justify-center gap-2 transition-all"
-                      >
-                        {isCreatingRealAccount ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
-                        <span>{isCreatingRealAccount ? 'Creating Real Account...' : 'Create Real Account ($ USD)'}</span>
-                      </button>
-                    ) : (!account.is_virtual && !isKycVerified) ? (
+                      <div className="space-y-2">
+                        <button
+                          onClick={handleCreateOrOpenRealAccount}
+                          disabled={isCreatingRealAccount}
+                          className="w-full py-3.5 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-black rounded-2xl font-black text-xs uppercase flex items-center justify-center gap-2 transition-all"
+                        >
+                          {isCreatingRealAccount ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
+                          <span>{isCreatingRealAccount ? 'Creating Real Account...' : 'Create Real Account ($ USD)'}</span>
+                        </button>
+                        <a
+                          href="https://home.deriv.com/dashboard"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="w-full py-2.5 bg-white/5 hover:bg-white/10 border border-white/10 text-gray-300 rounded-2xl font-black text-[10px] uppercase flex items-center justify-center gap-1.5 transition-all"
+                        >
+                          <span>Manage Deriv Accounts</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                    ) : !isKycVerified ? (
                       <div className="grid grid-cols-2 gap-2 pt-1">
                         <button
                           type="button"
@@ -3177,6 +3497,7 @@ const App: React.FC = () => {
                   <div className="text-left">
                     <p className="text-[10px] font-black text-gray-500 uppercase">Logged in as</p>
                     <p className="text-sm font-black text-white">{account.loginid || 'Trader'}</p>
+                    <p className="text-[10px] font-mono text-emerald-400 mt-0.5">Client ID: {clientId || account.loginid}</p>
                     {account.email && (
                       <p className="text-xs text-gray-400 lowercase mt-0.5">{account.email}</p>
                     )}
@@ -3244,8 +3565,16 @@ const App: React.FC = () => {
                         {displayedAccounts.map((acc: any) => {
                           const liveAcc = availableAccounts.find((a: any) => a.loginid === acc.id);
                           const isDemo = isDemoAccount(acc.id, undefined, acc.is_virtual);
-                          const isCurrent = account?.loginid === acc.id;
-                          const kycDone = isCurrent && kycState === 'verified';
+                          const realKycLabel =
+                            kycState === 'verified'
+                              ? 'Verified'
+                              : kycState === 'pending'
+                              ? 'Pending Review'
+                              : kycState === 'rejected'
+                              ? 'Rejected'
+                              : kycState === 'loading'
+                              ? 'Checking KYC...'
+                              : 'Complete KYC';
                           return (
                             <div key={acc.id} className="space-y-2">
                               <button 
@@ -3262,7 +3591,7 @@ const App: React.FC = () => {
                                   <div className="text-left">
                                     <p className="text-sm font-black text-white">{acc.id}</p>
                                     <p className="text-[10px] font-bold text-gray-400 uppercase">
-                                      {isDemo ? 'Demo Account' : `Real Account • ${kycDone ? 'Verified' : isCurrent ? 'Complete KYC' : 'Real Wallet'}`}
+                                      {isDemo ? `Demo Account • Real KYC: ${realKycLabel}` : `Real Account • ${realKycLabel}`}
                                     </p>
                                   </div>
                                 </div>
@@ -3313,7 +3642,7 @@ const App: React.FC = () => {
                             {isCreatingRealAccount ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
                             <span>{isCreatingRealAccount ? 'Creating Real Account...' : 'Create Real Account ($ USD)'}</span>
                           </button>
-                        ) : (!account.is_virtual && !isKycVerified) ? (
+                        ) : !isKycVerified ? (
                           <div className="grid grid-cols-2 gap-2 mt-2">
                             <button
                               type="button"

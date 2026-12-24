@@ -162,7 +162,7 @@ interface PushNotif {
   createdAt: string;
 }
 
-type AdminTab = 'referrals' | 'withdrawals' | 'emails' | 'push' | 'partners';
+type AdminTab = 'referrals' | 'withdrawals' | 'emails' | 'push' | 'partners' | 'kyc';
 
 export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExitToApp }) => {
   // Token kept strictly in React memory (never persisted to localStorage)
@@ -224,6 +224,12 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
   const [pushSegment, setPushSegment] = useState('all');
   const [sendingPush, setSendingPush] = useState(false);
 
+  // Configurable KYC links (POI & POA)
+  const [kycPoiUrlInput, setKycPoiUrlInput] = useState('https://app.deriv.com/account/proof-of-identity');
+  const [kycPoaUrlInput, setKycPoaUrlInput] = useState('https://app.deriv.com/account/proof-of-address');
+  const [kycLinksUpdatedInfo, setKycLinksUpdatedInfo] = useState<{ updatedAt?: string | null; updatedBy?: string | null }>({});
+  const [savingKycLinks, setSavingKycLinks] = useState(false);
+
   const loadAuthStatus = useCallback(async () => {
     setAuthLoading(true);
     try {
@@ -253,11 +259,12 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
     if (!adminToken) return;
     setIsLoadingData(true);
     try {
-      const [refRes, wdRes, subRes, notifRes] = await Promise.all([
+      const [refRes, wdRes, subRes, notifRes, kycRes] = await Promise.all([
         fetch(`/api/admin/referrals?t=${Date.now()}`, { headers: authHeaders() }),
         fetch(`/api/admin/withdrawals?t=${Date.now()}`, { headers: authHeaders() }),
         fetch(`/api/admin/subscribers?t=${Date.now()}`, { headers: authHeaders() }),
         fetch(`/api/notifications?t=${Date.now()}`),
+        fetch(`/api/kyc-links?t=${Date.now()}`),
       ]);
 
       if (refRes.status === 401) {
@@ -267,11 +274,12 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
         return;
       }
 
-      const [refData, wdData, subData, notifData] = await Promise.all([
+      const [refData, wdData, subData, notifData, kycData] = await Promise.all([
         refRes.json(),
         wdRes.json(),
         subRes.json(),
         notifRes.json(),
+        kycRes.json().catch(() => null),
       ]);
 
       if (refData?.success) setSummary(refData);
@@ -286,6 +294,11 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
       }
       if (notifData?.success && Array.isArray(notifData.notifications)) {
         setNotifications(notifData.notifications);
+      }
+      if (kycData?.success) {
+        if (kycData.poiUrl) setKycPoiUrlInput(kycData.poiUrl);
+        if (kycData.poaUrl) setKycPoaUrlInput(kycData.poaUrl);
+        setKycLinksUpdatedInfo({ updatedAt: kycData.updatedAt || null, updatedBy: kycData.updatedBy || null });
       }
     } catch (err: unknown) {
       setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Failed to refresh admin data' });
@@ -587,6 +600,40 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
     }
   };
 
+  const handleSaveKycLinks = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingKycLinks(true);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/admin/kyc-links', {
+        method: 'PUT',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          poiUrl: kycPoiUrlInput.trim(),
+          poaUrl: kycPoaUrlInput.trim(),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Failed to save KYC links');
+      }
+      setKycPoiUrlInput(json.poiUrl);
+      setKycPoaUrlInput(json.poaUrl);
+      setKycLinksUpdatedInfo({ updatedAt: json.updatedAt, updatedBy: json.updatedBy });
+      window.dispatchEvent(new Event('KYC_LINKS_UPDATED'));
+      setNotice({ type: 'ok', text: 'KYC verification links (POI & POA) updated for all users!' });
+    } catch (err: unknown) {
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Failed to update KYC links' });
+    } finally {
+      setSavingKycLinks(false);
+    }
+  };
+
+  const handleResetDefaultKycLinks = () => {
+    setKycPoiUrlInput('https://app.deriv.com/account/proof-of-identity');
+    setKycPoaUrlInput('https://app.deriv.com/account/proof-of-address');
+  };
+
   // ============================================================================
   // Login Gate (/admintrader)
   // ============================================================================
@@ -799,6 +846,7 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
             { id: 'withdrawals' as const, label: `Withdrawals (${summary?.pendingWithdrawals ?? 0})`, icon: Wallet },
             { id: 'emails' as const, label: `Emails & Subscribers (${subscribers.length})`, icon: Mail },
             { id: 'push' as const, label: 'Push Notifications', icon: Bell },
+            { id: 'kyc' as const, label: 'KYC Links (POI / POA)', icon: ShieldCheck },
             { id: 'partners' as const, label: 'Deriv Partner API', icon: TrendingUp },
           ].map((tab) => {
             const Icon = tab.icon;
@@ -1654,6 +1702,102 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
 
         {/* TAB 5: DERIV PARTNER API */}
         {activeTab === 'partners' && <PartnerVerificationPanel adminToken={adminToken} />}
+
+        {/* TAB 6: CUSTOM KYC LINKS (POI & POA) */}
+        {activeTab === 'kyc' && (
+          <form onSubmit={handleSaveKycLinks} className="bg-[#111722] border border-white/10 rounded-2xl p-5 sm:p-6 space-y-5 max-w-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-black uppercase text-white flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                  Custom Deriv KYC Verification Links
+                </h2>
+                <p className="text-xs text-gray-400 mt-1">
+                  Configure the destination URLs opened when users tap <strong>Verify Identity (POI)</strong> or <strong>Verify Address (POA)</strong> in their Profile or KYC verification modal.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleResetDefaultKycLinks}
+                className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] font-bold uppercase text-gray-300 shrink-0"
+              >
+                Reset Defaults
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-[10px] font-black uppercase tracking-wider text-gray-400">
+                    Verify Identity (POI) Link
+                  </label>
+                  {kycPoiUrlInput.startsWith('https://') && (
+                    <a
+                      href={kycPoiUrlInput}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[10px] font-bold text-emerald-400 hover:underline flex items-center gap-1"
+                    >
+                      <span>Test Link</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+                <input
+                  type="url"
+                  required
+                  value={kycPoiUrlInput}
+                  onChange={(e) => setKycPoiUrlInput(e.target.value)}
+                  placeholder="https://app.deriv.com/account/proof-of-identity"
+                  className="w-full bg-[#090d14] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white font-mono outline-none focus:border-red-500/60"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-[10px] font-black uppercase tracking-wider text-gray-400">
+                    Verify Address (POA) Link
+                  </label>
+                  {kycPoaUrlInput.startsWith('https://') && (
+                    <a
+                      href={kycPoaUrlInput}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[10px] font-bold text-emerald-400 hover:underline flex items-center gap-1"
+                    >
+                      <span>Test Link</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+                <input
+                  type="url"
+                  required
+                  value={kycPoaUrlInput}
+                  onChange={(e) => setKycPoaUrlInput(e.target.value)}
+                  placeholder="https://app.deriv.com/account/proof-of-address"
+                  className="w-full bg-[#090d14] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white font-mono outline-none focus:border-red-500/60"
+                />
+              </div>
+            </div>
+
+            {kycLinksUpdatedInfo.updatedAt && (
+              <p className="text-[11px] text-gray-500 font-mono">
+                Last saved {format(new Date(kycLinksUpdatedInfo.updatedAt), 'MMM dd, yyyy HH:mm')}
+                {kycLinksUpdatedInfo.updatedBy ? ` by ${kycLinksUpdatedInfo.updatedBy}` : ''}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={savingKycLinks}
+              className="px-6 py-3 bg-red-600 hover:bg-red-500 disabled:opacity-60 rounded-xl text-xs font-black uppercase tracking-wider text-white flex items-center justify-center gap-2"
+            >
+              {savingKycLinks ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+              <span>{savingKycLinks ? 'Saving KYC Links...' : 'Save KYC Verification Links'}</span>
+            </button>
+          </form>
+        )}
       </div>
     </div>
   );

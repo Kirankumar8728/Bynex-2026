@@ -71,6 +71,8 @@ export interface DerivAccount {
   loginid: string;
   email: string;
   is_virtual: boolean;
+  client_id?: string;
+  name?: string;
 }
 
 export interface StatementTransaction {

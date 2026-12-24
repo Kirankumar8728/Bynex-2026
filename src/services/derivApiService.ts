@@ -47,6 +47,11 @@ export const buildScopeWithPayment = (baseScope: string = OAUTH_SCOPE): string =
   return tokens.join(' ');
 };
 
+export const DEFAULT_POI_KYC_URL =
+  (import.meta.env.VITE_POI_KYC_URL || '').trim() || 'https://app.deriv.com/account/proof-of-identity';
+export const DEFAULT_POA_KYC_URL =
+  (import.meta.env.VITE_POA_KYC_URL || '').trim() || 'https://app.deriv.com/account/proof-of-address';
+
 /**
  * Strictly validates that an external or API-supplied URL uses HTTPS protocol.
  */
@@ -199,6 +204,8 @@ export interface DerivAccount {
   currency: string;
   email: string;
   is_virtual: boolean;
+  client_id?: string;
+  name?: string;
 }
 
 export const isDemoAccount = (loginid?: string, accountType?: string, isVirtual?: boolean): boolean => {
@@ -232,6 +239,11 @@ export const getAccountsInfo = async (token: string): Promise<DerivAccount[]> =>
       const accountId = String(data.account_id || data.loginid || '');
       const accountType = data.account_type ? String(data.account_type) : undefined;
       const isVirtualFlag = typeof data.is_virtual === 'boolean' ? data.is_virtual : undefined;
+      const rawClientId = data.client_id ?? data.user_id ?? data.crm_id;
+      const clientId = rawClientId !== undefined && rawClientId !== null && String(rawClientId).trim()
+        ? String(rawClientId).trim()
+        : undefined;
+      const name = data.name ? String(data.name).trim() : undefined;
 
       return {
         loginid: accountId,
@@ -239,6 +251,8 @@ export const getAccountsInfo = async (token: string): Promise<DerivAccount[]> =>
         currency: String(data.currency),
         email: data.email ? String(data.email) : '', 
         is_virtual: isDemoAccount(accountId, accountType, isVirtualFlag),
+        ...(clientId ? { client_id: clientId } : {}),
+        ...(name ? { name } : {}),
       };
     });
   } catch (error: unknown) {
