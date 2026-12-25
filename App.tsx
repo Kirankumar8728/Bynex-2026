@@ -29,6 +29,15 @@ import { EmailOptInModal } from './components/EmailOptInModal';
 import { NotificationCenter } from './components/NotificationCenter';
 import { KycVerificationModal } from './components/KycVerificationModal';
 import { NotificationProvider } from './contexts/NotificationContext';
+import { PromoLandingPage } from './components/PromoLandingPage';
+import { ReferralPromotionalKit } from './components/ReferralPromotionalKit';
+import { getPromoCampaignBySlug, PromoCampaign } from './src/data/promoCampaigns';
+import { getInMemoryToken } from './src/services/authService';
+import {
+  WITHDRAW_METHODS,
+  WithdrawMethodId,
+  getWithdrawMethodLabel,
+} from './src/data/withdrawMethods';
 
 const TradingChart = lazy(() => import('./components/TradingChart'));
 import { 
@@ -101,17 +110,29 @@ interface UserReferralDashboardData {
     contractId: string | null;
     timestamp: string;
   }>;
+  payoutHistory?: WithdrawalRequest[];
 }
+
+const getPromoSlugFromWindow = (): string | null => {
+  if (typeof window === 'undefined') return null;
+  const pathMatch = window.location.pathname.match(/^\/promo\/([a-z0-9-]+)/i);
+  if (pathMatch?.[1]) return pathMatch[1].toLowerCase();
+  const querySlug = new URLSearchParams(window.location.search).get('promo');
+  return querySlug ? querySlug.trim().toLowerCase() : null;
+};
 
 const App: React.FC = () => {
   const [isAdminRoute, setIsAdminRoute] = useState(() =>
     typeof window !== 'undefined' && window.location.pathname.toLowerCase().startsWith('/admintrader')
   );
+  const [promoSlug, setPromoSlug] = useState<string | null>(() => getPromoSlugFromWindow());
+  const [previewPromoCampaign, setPreviewPromoCampaign] = useState<PromoCampaign | null>(null);
   const [currentView, setCurrentView] = useState<AppView>(AppView.TRADE);
 
   useEffect(() => {
     const onPopState = () => {
       setIsAdminRoute(window.location.pathname.toLowerCase().startsWith('/admintrader'));
+      setPromoSlug(getPromoSlugFromWindow());
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -222,13 +243,18 @@ const App: React.FC = () => {
 
   useEffect(() => {
     const urlParams = new URLSearchParams(window.location.search);
+    const activePromo = getPromoSlugFromWindow();
     const rawRef = urlParams.get('startapp') || urlParams.get('ref') || urlParams.get('referrer') || urlParams.get('affiliate');
     const referralCode = rawRef ? rawRef.trim() : '';
-    const utmSource = (urlParams.get('utm_source') || urlParams.get('source') || (referralCode ? 'referral_link' : 'direct')).trim();
+    const utmSource = (
+      urlParams.get('utm_source') ||
+      urlParams.get('source') ||
+      (activePromo ? `promo_${activePromo}` : referralCode ? 'referral_link' : 'direct')
+    ).trim();
     if (referralCode) {
       localStorage.setItem('referral_code', referralCode);
       localStorage.setItem('desi_ref', referralCode);
-      const sessionKey = `ref_click_logged_${referralCode}`;
+      const sessionKey = `ref_click_logged_${referralCode}_${activePromo || 'root'}`;
       if (!sessionStorage.getItem(sessionKey)) {
         sessionStorage.setItem(sessionKey, '1');
         fetch('/api/referrals/track', {
@@ -290,7 +316,7 @@ const App: React.FC = () => {
   const [referralBalance, setReferralBalance] = useState(0);
   const [totalReferrals, setTotalReferrals] = useState(0);
   const [isWithdrawing, setIsWithdrawing] = useState(false);
-  const [withdrawMethod, setWithdrawMethod] = useState('deriv_wallet');
+  const [withdrawMethod, setWithdrawMethod] = useState<WithdrawMethodId>('binance_pay');
   const [withdrawalRequests, setWithdrawalRequests] = useState<WithdrawalRequest[]>([]);
   const [showWithdrawVerify, setShowWithdrawVerify] = useState(false);
   const [withdrawVerifyCode, setWithdrawVerifyCode] = useState('');
@@ -302,19 +328,15 @@ const App: React.FC = () => {
   const [withdrawForm, setWithdrawForm] = useState({
     name: '',
     phone: '',
-    derivWalletNickname: '',
-    derivWalletCurrency: 'USD',
+    binancePayId: '',
+    bep20Address: '',
     upi: '',
     bankName: '',
     bankAcc: '',
     bankIfsc: '',
     bankRemarks: '',
-    cryptoCoin: 'USDT',
-    cryptoAddr: '',
-    cryptoNetwork: '',
     paypalEmail: '',
-    ewalletProvider: 'Wise',
-    ewalletAccount: '',
+    airtmAccount: '',
     amount: ''
   });
   
@@ -322,6 +344,7 @@ const App: React.FC = () => {
   const [showEmailOptInModal, setShowEmailOptInModal] = useState(false);
   const [userReferralData, setUserReferralData] = useState<UserReferralDashboardData | null>(null);
   const [isReferralDataLoading, setIsReferralDataLoading] = useState(false);
+  const [referralRefreshTick, setReferralRefreshTick] = useState(0);
   const [showGuideModal, setShowGuideModal] = useState(false);
   const [showKycModal, setShowKycModal] = useState(false);
   const [showInAppKycModal, setShowInAppKycModal] = useState(false);
@@ -399,6 +422,20 @@ const App: React.FC = () => {
       availableAccounts.find(acc => !acc.is_virtual),
     [availableAccounts]
   );
+
+  const referralAccountId = realAccount?.loginid || account?.loginid || '';
+
+  const allOwnAccountIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (account?.loginid) ids.add(account.loginid);
+    if (realAccount?.loginid) ids.add(realAccount.loginid);
+    if (Array.isArray(availableAccounts)) {
+      availableAccounts.forEach((acc) => {
+        if (acc?.loginid) ids.add(acc.loginid);
+      });
+    }
+    return Array.from(ids);
+  }, [account?.loginid, realAccount?.loginid, availableAccounts]);
 
   const isKycVerified = useMemo(() => {
     if (!account) return false;
@@ -544,11 +581,17 @@ const App: React.FC = () => {
           persistManualTradeIds();
           
           // Fetch updated balance and total referrals from server after successful trade recording
-          const balRes = await fetch(`/api/referral-balance/${account.loginid}`);
-          const balData = await balRes.json();
-          setReferralBalance(balData.balance || 0);
-          if (balData.totalReferrals !== undefined) {
-            setTotalReferrals(balData.totalReferrals);
+          const { accessToken } = getInMemoryToken();
+          const balRes = await fetch(`/api/referral-balance/${encodeURIComponent(account.loginid)}`, {
+            headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+            credentials: 'same-origin',
+          });
+          if (balRes.ok) {
+            const balData = await balRes.json();
+            setReferralBalance(balData.balance || 0);
+            if (balData.totalReferrals !== undefined) {
+              setTotalReferrals(balData.totalReferrals);
+            }
           }
         }
       } catch (err) {
@@ -580,16 +623,24 @@ const App: React.FC = () => {
   }, [setOnTradeExecuted, setOnTradeClosed, handleTradeExecuted, handleTradeClosed]);
 
   useEffect(() => {
-    if (account?.is_virtual) {
+    if (!account) {
       setReferralBalance(0);
+      setTotalReferrals(0);
+      setUserReferralData(null);
     }
-  }, [account?.is_virtual]);
+  }, [account]);
 
   const fetchUserReferralDashboard = useCallback(async (userId: string) => {
+    if (!userId) return;
+    const { accessToken } = getInMemoryToken();
     setIsReferralDataLoading(true);
     try {
       const res = await fetch(`/api/referrals/user/${encodeURIComponent(userId)}?t=${Date.now()}`, {
-        headers: { 'Cache-Control': 'no-cache' },
+        headers: {
+          'Cache-Control': 'no-cache',
+          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+        },
+        credentials: 'same-origin',
       });
       if (res.ok) {
         const data = await res.json();
@@ -606,7 +657,9 @@ const App: React.FC = () => {
 
   useEffect(() => {
     if (account?.loginid) {
-      void fetchUserReferralDashboard(account.loginid);
+      if (referralAccountId) {
+        void fetchUserReferralDashboard(referralAccountId);
+      }
 
       const rawRef = localStorage.getItem('desi_ref') || localStorage.getItem('referral_code');
       const storedRef = rawRef ? rawRef.trim() : '';
@@ -648,14 +701,33 @@ const App: React.FC = () => {
         }
       }
     }
-  }, [account?.loginid, availableAccounts, fetchUserReferralDashboard]);
+  }, [account?.loginid, referralAccountId, availableAccounts, fetchUserReferralDashboard]);
 
-  // Refresh user referral analytics when visiting Refer & Earn
+  // Refresh user referral analytics when visiting Refer & Earn or when Admin restores backups
   useEffect(() => {
-    if (currentView === AppView.REFER && account?.loginid) {
-      void fetchUserReferralDashboard(account.loginid);
+    if (currentView === AppView.REFER && referralAccountId) {
+      void fetchUserReferralDashboard(referralAccountId);
     }
-  }, [currentView, account?.loginid, fetchUserReferralDashboard]);
+  }, [currentView, referralAccountId, fetchUserReferralDashboard, referralRefreshTick]);
+
+  useEffect(() => {
+    const triggerRefresh = () => {
+      setReferralRefreshTick((t) => t + 1);
+      if (referralAccountId) {
+        void fetchUserReferralDashboard(referralAccountId);
+      }
+    };
+    window.addEventListener('BYNEX_REFERRALS_RESTORED', triggerRefresh);
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      channel = new BroadcastChannel('bynex_referrals_updated');
+      channel.onmessage = triggerRefresh;
+    }
+    return () => {
+      window.removeEventListener('BYNEX_REFERRALS_RESTORED', triggerRefresh);
+      if (channel) channel.close();
+    };
+  }, [referralAccountId, fetchUserReferralDashboard]);
 
   // Non-intrusive Email Alerts opt-in prompt after 14s of session dwell + ChartToolbar trigger
   useEffect(() => {
@@ -774,17 +846,30 @@ const App: React.FC = () => {
 
 
   useEffect(() => {
+    const ownRealIds = allOwnAccountIds.filter((id) => !isDemoAccount(id));
+    if (ownRealIds.length === 0) {
+      setWithdrawalRequests([]);
+      return;
+    }
+
     const fetchWithdrawals = async (retries = 3, delay = 2000) => {
       try {
-        const userQuery = account?.loginid ? `userId=${encodeURIComponent(account.loginid)}&` : '';
-        const apiUrl = `/api/w-requests?${userQuery}t=${Date.now()}`;
+        const { accessToken } = getInMemoryToken();
+        const apiUrl = `/api/w-requests?t=${Date.now()}`;
         const res = await fetch(apiUrl, {
           headers: {
             'Accept': 'application/json',
-            'Cache-Control': 'no-cache'
-          }
+            'Cache-Control': 'no-cache',
+            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          },
+          credentials: 'same-origin',
         });
-        
+
+        if (res.status === 401 || res.status === 403) {
+          setWithdrawalRequests([]);
+          return;
+        }
+
         if (!res.ok) {
           const contentType = res.headers.get('content-type');
           let errorInfo = '';
@@ -821,19 +906,42 @@ const App: React.FC = () => {
       clearTimeout(initialTimer);
       clearInterval(interval);
     };
-  }, [account?.loginid]);
+  }, [allOwnAccountIds, referralRefreshTick]);
 
-  const saveWithdrawalRequest = async (req: WithdrawalRequest): Promise<boolean> => {
+  const saveWithdrawalRequest = async (payload: {
+    userId: string;
+    amount: number;
+    currency: string;
+    method: WithdrawMethodId;
+    details: string;
+    methodFields: Record<string, string>;
+  }): Promise<boolean> => {
     try {
+      const { accessToken } = getInMemoryToken();
       const res = await fetch('/api/w-requests', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(req)
+        headers: {
+          'Content-Type': 'application/json',
+          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+        },
+        credentials: 'same-origin',
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
-      if (res.ok && data.success) {
-        setWithdrawalRequests(prev => [{ ...req, id: data.id }, ...prev]);
-        setReferralBalance(prev => Math.max(0, Number((prev - req.amount).toFixed(2))));
+      if (res.ok && data.success && data.withdrawal) {
+        setWithdrawalRequests(prev => [data.withdrawal as WithdrawalRequest, ...prev]);
+        setReferralBalance(prev => Math.max(0, Number((prev - payload.amount).toFixed(2))));
+        setReferralRefreshTick(t => t + 1);
+        try {
+          if (typeof BroadcastChannel !== 'undefined') {
+            const ch = new BroadcastChannel('bynex_referrals_updated');
+            ch.postMessage({ type: 'withdrawal_created', id: data.id });
+            ch.close();
+          }
+          window.dispatchEvent(new Event('BYNEX_REFERRALS_RESTORED'));
+        } catch {
+          // ignore cross-tab broadcast limitations
+        }
         return true;
       } else {
         setCustomAlert(data.error || 'Failed to submit withdrawal request.');
@@ -1225,31 +1333,68 @@ const App: React.FC = () => {
       case AppView.WITHDRAW:
         return (
           <div className="p-6 space-y-6 relative z-10">
-            <div className="flex items-center gap-4 mb-2">
-              <button onClick={() => setCurrentView(AppView.REFER)} className="p-2 bg-white/5 rounded-full">
-                <ArrowDownRight className="w-5 h-5 rotate-135" />
-              </button>
-              <h2 className="text-xl font-black italic uppercase">Withdraw Profit</h2>
+            <div className="flex items-center justify-between gap-4 mb-2">
+              <div className="flex items-center gap-4">
+                <button onClick={() => setCurrentView(AppView.REFER)} className="p-2 bg-white/5 rounded-full">
+                  <ArrowDownRight className="w-5 h-5 rotate-135" />
+                </button>
+                <div>
+                  <h2 className="text-xl font-black italic uppercase">Withdraw Profit</h2>
+                  <p className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider">
+                    Selected: {getWithdrawMethodLabel(withdrawMethod)} • Available ${referralBalance.toFixed(2)} USD
+                  </p>
+                </div>
+              </div>
+              {realAccount && (
+                <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-gray-300">
+                  {realAccount.loginid}
+                </span>
+              )}
             </div>
 
+            {!realAccount ? (
+              <div className="bg-amber-500/10 border border-amber-500/30 p-6 rounded-3xl space-y-4 text-center">
+                <p className="text-xs font-black text-amber-300 uppercase">
+                  A verified Real Deriv Account is required to submit referral payouts.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void handleCreateOrOpenRealAccount()}
+                  className="px-6 py-3 bg-emerald-500 text-black rounded-xl font-black text-xs uppercase"
+                >
+                  Open / Link Real Account
+                </button>
+              </div>
+            ) : (
             <div className="bg-white/5 border border-white/5 p-6 rounded-[2rem] space-y-6">
               <div className="space-y-4">
                 <div className="p-4 bg-red-500/10 border border-red-500/20 rounded-2xl">
-                  <p className="text-[10px] font-black text-red-500 uppercase leading-relaxed">
-                    This form is for manual withdrawal of your referral commissions. Requests are processed within 24 hours by the administrator.
+                  <p className="text-[10px] font-black text-red-400 uppercase leading-relaxed">
+                    Minimum withdrawal is $10.00 USD. Your selected method and payout details are sent directly to the Admin Panel for verification and payout processing.
                   </p>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
                   <div className="col-span-2">
-                    <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Withdrawal Amount ({account?.currency || 'USD'})</label>
+                    <div className="flex items-center justify-between mb-2">
+                      <label className="block text-[10px] font-black text-gray-500 uppercase">Withdrawal Amount (USD)</label>
+                      <button
+                        type="button"
+                        disabled={referralBalance < 10}
+                        onClick={() => setWithdrawForm({ ...withdrawForm, amount: referralBalance.toFixed(2) })}
+                        className="text-[10px] font-bold text-emerald-400 hover:underline disabled:opacity-40"
+                      >
+                        Use Max (${referralBalance.toFixed(2)})
+                      </button>
+                    </div>
                     <input 
                       type="number" 
-                      step={getCurrencyConfig(account?.currency || 'USD').step}
+                      min="10"
+                      step="0.01"
                       value={withdrawForm.amount}
                       onChange={(e) => setWithdrawForm({...withdrawForm, amount: e.target.value})}
                       className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50" 
-                      placeholder={`Min ${account?.currency || 'USD'} ${parseFloat(getCurrencyConfig(account?.currency || 'USD').min).toFixed(getCurrencyConfig(account?.currency || 'USD').decimals)}`} 
+                      placeholder="Min $10.00 USD" 
                     />
                   </div>
                   <div>
@@ -1259,185 +1404,146 @@ const App: React.FC = () => {
                       value={withdrawForm.name}
                       onChange={(e) => setWithdrawForm({...withdrawForm, name: e.target.value})}
                       className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50" 
-                      placeholder="Your Name" 
+                      placeholder="Beneficiary Full Name" 
                     />
                   </div>
                   <div>
-                    <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Phone Number</label>
+                    <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Phone (Optional)</label>
                     <input 
                       type="tel" 
                       value={withdrawForm.phone}
                       onChange={(e) => setWithdrawForm({...withdrawForm, phone: e.target.value})}
                       className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50" 
-                      placeholder="+1..." 
+                      placeholder="+91..." 
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Available Payment Options</label>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                    {[
-                      { id: 'deriv_wallet', label: 'Deriv Wallet', icon: <Wallet className="w-4 h-4" /> },
-                      { id: 'crypto', label: 'Crypto', icon: <Bitcoin className="w-4 h-4" /> },
-                      { id: 'paypal', label: 'PayPal', icon: <Globe className="w-4 h-4" /> },
-                      { id: 'bank', label: 'Bank Transfer', icon: <CreditCard className="w-4 h-4" /> },
-                      { id: 'upi', label: 'UPI / Mobile', icon: <Smartphone className="w-4 h-4" /> },
-                      { id: 'ewallet', label: 'Global E-Wallet', icon: <Globe className="w-4 h-4" /> },
-                    ].map(m => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => setWithdrawMethod(m.id)}
-                        className={`flex items-center gap-2 p-3 border rounded-xl text-[10px] font-black uppercase transition-all ${
-                          withdrawMethod === m.id ? 'bg-red-600 border-red-600 text-white' : 'bg-white/5 border-white/10 text-gray-400 hover:bg-white/10'
-                        }`}
-                      >
-                        {m.icon}
-                        <span className="truncate">{m.label}</span>
-                      </button>
-                    ))}
+                  <div className="flex items-center justify-between mb-2">
+                    <label className="block text-[10px] font-black text-gray-500 uppercase">Select Withdrawal Method</label>
+                    <span className="text-[10px] font-bold text-emerald-400">Recommended: Binance Pay, USDT BEP20 &amp; UPI</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {WITHDRAW_METHODS.map((m) => {
+                      const active = withdrawMethod === m.id;
+                      const icon =
+                        m.id === 'binance_pay' ? <Zap className="w-4 h-4 shrink-0" /> :
+                        m.id === 'crypto_usdt_bep20' ? <Bitcoin className="w-4 h-4 shrink-0" /> :
+                        m.id === 'upi' ? <Smartphone className="w-4 h-4 shrink-0" /> :
+                        m.id === 'bank_india' ? <CreditCard className="w-4 h-4 shrink-0" /> :
+                        <Globe className="w-4 h-4 shrink-0" />;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => setWithdrawMethod(m.id)}
+                          className={`text-left p-3 border rounded-xl transition-all flex flex-col gap-1 ${
+                            active
+                              ? 'bg-red-600/20 border-red-500 text-white shadow-md shadow-red-600/10'
+                              : m.recommended
+                              ? 'bg-emerald-500/[0.06] border-emerald-500/25 text-gray-200 hover:bg-emerald-500/10'
+                              : 'bg-white/5 border-white/10 text-gray-300 hover:bg-white/10'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="flex items-center gap-1.5 text-xs font-black uppercase truncate">
+                              {icon}
+                              <span className="truncate">{m.label}</span>
+                            </span>
+                            {m.recommended && (
+                              <span className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 shrink-0">
+                                Recommended
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[10px] text-gray-400">{m.speedNote}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
                 {/* Dynamic Payment Details */}
                 <div className="space-y-4 animate-in fade-in slide-in-from-top-2 duration-300">
-                  {withdrawMethod === 'deriv_wallet' && (
-                    <div className="space-y-3">
-                      <div>
-                        <div className="flex items-center justify-between mb-2">
-                          <label className="block text-[10px] font-black text-gray-500 uppercase">Deriv Wallet Nickname / Account ID</label>
-                          {account?.loginid && (
-                            <button
-                              type="button"
-                              onClick={() => setWithdrawForm({ ...withdrawForm, derivWalletNickname: account.loginid })}
-                              className="text-[10px] font-bold text-emerald-400 hover:underline"
-                            >
-                              Use {account.loginid}
-                            </button>
-                          )}
-                        </div>
-                        <input
-                          type="text"
-                          value={withdrawForm.derivWalletNickname}
-                          onChange={(e) => setWithdrawForm({ ...withdrawForm, derivWalletNickname: e.target.value })}
-                          className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold font-mono outline-none focus:border-red-500/50"
-                          placeholder="Your Deriv Wallet Nickname or CR/MF ID"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Wallet Currency</label>
-                        <select
-                          value={withdrawForm.derivWalletCurrency}
-                          onChange={(e) => setWithdrawForm({ ...withdrawForm, derivWalletCurrency: e.target.value })}
-                          className="w-full bg-[#111722] border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50"
-                        >
-                          {['USD', 'USDC', 'USDT', 'BTC', 'ETH', 'EUR', 'GBP'].map((cur) => (
-                            <option key={cur} value={cur}>{cur}</option>
-                          ))}
-                        </select>
-                      </div>
+                  {withdrawMethod === 'binance_pay' && (
+                    <div>
+                      <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">
+                        Binance Pay ID / UID / Registered Email
+                      </label>
+                      <input
+                        type="text"
+                        value={withdrawForm.binancePayId}
+                        onChange={(e) => setWithdrawForm({ ...withdrawForm, binancePayId: e.target.value })}
+                        className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold font-mono outline-none focus:border-red-500/50"
+                        placeholder="e.g. 248910532 or user@binance.com"
+                      />
+                    </div>
+                  )}
+
+                  {withdrawMethod === 'crypto_usdt_bep20' && (
+                    <div className="space-y-2">
+                      <label className="block text-[10px] font-black text-gray-500 uppercase">
+                        USDT (BEP20 / BNB Smart Chain) Wallet Address
+                      </label>
+                      <input
+                        type="text"
+                        value={withdrawForm.bep20Address}
+                        onChange={(e) => setWithdrawForm({ ...withdrawForm, bep20Address: e.target.value })}
+                        className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold font-mono outline-none focus:border-red-500/50"
+                        placeholder="0x..."
+                      />
+                      <p className="text-[10px] text-amber-300 font-semibold">
+                        Verify network is BEP20 (BSC) before submitting. Wrong-network transfers cannot be reversed.
+                      </p>
                     </div>
                   )}
 
                   {withdrawMethod === 'upi' && (
                     <div>
-                      <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">UPI ID / PhonePe / GPay / Paytm</label>
+                      <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">UPI ID (PhonePe / GPay / Paytm / BHIM)</label>
                       <input 
                         type="text" 
                         value={withdrawForm.upi}
                         onChange={(e) => setWithdrawForm({...withdrawForm, upi: e.target.value})}
-                        className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50" 
-                        placeholder="example@upi" 
+                        className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold font-mono outline-none focus:border-red-500/50" 
+                        placeholder="yourname@okaxis" 
                       />
                     </div>
                   )}
 
-                  {withdrawMethod === 'bank' && (
-                    <div className="space-y-4">
-                      <div>
-                        <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Bank Name</label>
-                        <input
-                          type="text"
-                          value={withdrawForm.bankName}
-                          onChange={(e) => setWithdrawForm({...withdrawForm, bankName: e.target.value})}
-                          className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50"
-                          placeholder="e.g. HDFC / Chase / HSBC"
-                        />
+                  {withdrawMethod === 'bank_india' && (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Bank Name (Optional)</label>
+                          <input
+                            type="text"
+                            value={withdrawForm.bankName}
+                            onChange={(e) => setWithdrawForm({...withdrawForm, bankName: e.target.value})}
+                            className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50"
+                            placeholder="HDFC / SBI / ICICI / Axis"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">IFSC Code (11 chars)</label>
+                          <input 
+                            type="text" 
+                            value={withdrawForm.bankIfsc}
+                            onChange={(e) => setWithdrawForm({...withdrawForm, bankIfsc: e.target.value.toUpperCase()})}
+                            className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold font-mono uppercase outline-none focus:border-red-500/50" 
+                            placeholder="HDFC0001234" 
+                          />
+                        </div>
                       </div>
                       <div>
-                        <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Account Number / IBAN</label>
+                        <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Bank Account Number</label>
                         <input 
                           type="text" 
                           value={withdrawForm.bankAcc}
                           onChange={(e) => setWithdrawForm({...withdrawForm, bankAcc: e.target.value})}
-                          className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50" 
-                          placeholder="Bank Account Number or IBAN" 
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">IFSC / SWIFT / Routing Code</label>
-                        <input 
-                          type="text" 
-                          value={withdrawForm.bankIfsc}
-                          onChange={(e) => setWithdrawForm({...withdrawForm, bankIfsc: e.target.value})}
-                          className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50" 
-                          placeholder="IFSC / SWIFT / BIC" 
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Remarks (Optional)</label>
-                        <input 
-                          type="text" 
-                          value={withdrawForm.bankRemarks}
-                          onChange={(e) => setWithdrawForm({...withdrawForm, bankRemarks: e.target.value})}
-                          className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50" 
-                          placeholder="Branch or beneficiary instructions" 
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {withdrawMethod === 'crypto' && (
-                    <div className="space-y-4">
-                      <div className="grid grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Coin / Token</label>
-                          <select
-                            value={withdrawForm.cryptoCoin}
-                            onChange={(e) => setWithdrawForm({...withdrawForm, cryptoCoin: e.target.value})}
-                            className="w-full bg-[#111722] border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50"
-                          >
-                            {['USDT', 'USDC', 'BTC', 'ETH', 'LTC'].map((coin) => (
-                              <option key={coin} value={coin}>{coin}</option>
-                            ))}
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Network</label>
-                          <select 
-                            value={withdrawForm.cryptoNetwork}
-                            onChange={(e) => setWithdrawForm({...withdrawForm, cryptoNetwork: e.target.value})}
-                            className="w-full bg-[#111722] border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50"
-                          >
-                            <option value="">Select Network</option>
-                            <option value="TRC20">TRC20 (Tron)</option>
-                            <option value="ERC20">ERC20 (Ethereum)</option>
-                            <option value="BEP20">BEP20 (BSC)</option>
-                            <option value="SOL">Solana</option>
-                            <option value="BTC">Bitcoin</option>
-                            <option value="LTC">Litecoin</option>
-                          </select>
-                        </div>
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Crypto Wallet Address</label>
-                        <input 
-                          type="text" 
-                          value={withdrawForm.cryptoAddr}
-                          onChange={(e) => setWithdrawForm({...withdrawForm, cryptoAddr: e.target.value})}
                           className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold font-mono outline-none focus:border-red-500/50" 
-                          placeholder={`Enter ${withdrawForm.cryptoCoin} destination address`} 
+                          placeholder="Enter Indian Bank Account Number" 
                         />
                       </div>
                     </div>
@@ -1451,106 +1557,120 @@ const App: React.FC = () => {
                         value={withdrawForm.paypalEmail}
                         onChange={(e) => setWithdrawForm({...withdrawForm, paypalEmail: e.target.value})}
                         className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50" 
-                        placeholder="example@paypal.com" 
+                        placeholder="you@example.com" 
                       />
                     </div>
                   )}
 
-                  {withdrawMethod === 'ewallet' && (
-                    <div className="space-y-4">
-                      <div>
-                        <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">E-Wallet Provider</label>
-                        <select
-                          value={withdrawForm.ewalletProvider}
-                          onChange={(e) => setWithdrawForm({...withdrawForm, ewalletProvider: e.target.value})}
-                          className="w-full bg-[#111722] border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50"
-                        >
-                          {['Wise', 'Skrill', 'Neteller', 'Perfect Money', 'Revolut', 'AirTM'].map((p) => (
-                            <option key={p} value={p}>{p}</option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Account Email / Wallet ID</label>
-                        <input
-                          type="text"
-                          value={withdrawForm.ewalletAccount}
-                          onChange={(e) => setWithdrawForm({...withdrawForm, ewalletAccount: e.target.value})}
-                          className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50"
-                          placeholder={`${withdrawForm.ewalletProvider} email or wallet ID`}
-                        />
-                      </div>
+                  {withdrawMethod === 'airtm' && (
+                    <div>
+                      <label className="block text-[10px] font-black text-gray-500 uppercase mb-2">Airtm Email or @Username</label>
+                      <input
+                        type="text"
+                        value={withdrawForm.airtmAccount}
+                        onChange={(e) => setWithdrawForm({...withdrawForm, airtmAccount: e.target.value})}
+                        className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-red-500/50"
+                        placeholder="you@example.com or @airtm_user"
+                      />
                     </div>
                   )}
                 </div>
               </div>
+
               <button 
                 disabled={isWithdrawing || referralBalance < 10 || !withdrawForm.amount || parseFloat(withdrawForm.amount) < 10 || parseFloat(withdrawForm.amount) > referralBalance}
                 onClick={async () => {
+                  if (!realAccount?.loginid) {
+                    setCustomAlert('Please open or link a Real Deriv account first.');
+                    return;
+                  }
                   const parsedAmount = parseFloat(withdrawForm.amount);
+                  if (!Number.isFinite(parsedAmount) || parsedAmount < 10) {
+                    setCustomAlert('Minimum withdrawal is $10.00 USD.');
+                    return;
+                  }
+                  if (parsedAmount > referralBalance) {
+                    setCustomAlert('Insufficient referral balance.');
+                    return;
+                  }
                   if (!withdrawForm.name.trim()) {
                     setCustomAlert('Please enter your full name.');
                     return;
                   }
-                  if (withdrawMethod === 'deriv_wallet' && !withdrawForm.derivWalletNickname.trim()) {
-                    setCustomAlert('Please enter your Deriv Wallet nickname or account ID.');
-                    return;
-                  }
-                  if (withdrawMethod === 'upi' && !withdrawForm.upi.trim()) {
-                    setCustomAlert('Please enter a valid UPI ID or mobile wallet number.');
-                    return;
-                  }
-                  if (withdrawMethod === 'bank' && (!withdrawForm.bankAcc.trim() || !withdrawForm.bankIfsc.trim())) {
-                    setCustomAlert('Please enter both Bank Account Number / IBAN and IFSC / SWIFT Code.');
-                    return;
-                  }
-                  if (withdrawMethod === 'crypto' && (!withdrawForm.cryptoAddr.trim() || !withdrawForm.cryptoNetwork)) {
-                    setCustomAlert('Please enter your Crypto Wallet Address and select a network.');
-                    return;
-                  }
-                  if (withdrawMethod === 'paypal' && !withdrawForm.paypalEmail.trim()) {
-                    setCustomAlert('Please enter your PayPal email address.');
-                    return;
-                  }
-                  if (withdrawMethod === 'ewallet' && !withdrawForm.ewalletAccount.trim()) {
-                    setCustomAlert(`Please enter your ${withdrawForm.ewalletProvider} email or wallet ID.`);
-                    return;
-                  }
 
-                  const formattedDetails =
-                    withdrawMethod === 'deriv_wallet'
-                      ? `${withdrawForm.derivWalletNickname.trim()} (${withdrawForm.derivWalletCurrency})`
-                      : withdrawMethod === 'upi'
-                      ? withdrawForm.upi.trim()
-                      : withdrawMethod === 'bank'
-                      ? `${withdrawForm.bankName.trim() ? `${withdrawForm.bankName.trim()} - ` : ''}${withdrawForm.bankAcc.trim()} (${withdrawForm.bankIfsc.trim()})${withdrawForm.bankRemarks.trim() ? ` - ${withdrawForm.bankRemarks.trim()}` : ''}`
-                      : withdrawMethod === 'crypto'
-                      ? `${withdrawForm.cryptoCoin}: ${withdrawForm.cryptoAddr.trim()} (${withdrawForm.cryptoNetwork})`
-                      : withdrawMethod === 'ewallet'
-                      ? `${withdrawForm.ewalletProvider}: ${withdrawForm.ewalletAccount.trim()}`
-                      : withdrawForm.paypalEmail.trim();
+                  let formattedDetails = '';
+                  if (withdrawMethod === 'binance_pay') {
+                    if (withdrawForm.binancePayId.trim().length < 4) {
+                      setCustomAlert('Enter a valid Binance Pay ID, UID, or Binance email.');
+                      return;
+                    }
+                    formattedDetails = `Binance Pay ID: ${withdrawForm.binancePayId.trim()}`;
+                  } else if (withdrawMethod === 'crypto_usdt_bep20') {
+                    if (!/^0x[a-fA-F0-9]{40}$/.test(withdrawForm.bep20Address.trim())) {
+                      setCustomAlert('Enter a valid USDT BEP20 address starting with 0x (42 characters).');
+                      return;
+                    }
+                    formattedDetails = `USDT (BEP20): ${withdrawForm.bep20Address.trim()}`;
+                  } else if (withdrawMethod === 'upi') {
+                    if (!/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,32}$/.test(withdrawForm.upi.trim())) {
+                      setCustomAlert('Enter a valid UPI ID (e.g. username@okaxis).');
+                      return;
+                    }
+                    formattedDetails = `UPI ID: ${withdrawForm.upi.trim()}`;
+                  } else if (withdrawMethod === 'bank_india') {
+                    const cleanAcc = withdrawForm.bankAcc.trim().replace(/\s+/g, '');
+                    const cleanIfsc = withdrawForm.bankIfsc.trim().toUpperCase();
+                    if (!/^[a-zA-Z0-9]{6,24}$/.test(cleanAcc)) {
+                      setCustomAlert('Enter a valid Indian Bank Account Number (6–24 characters).');
+                      return;
+                    }
+                    if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(cleanIfsc)) {
+                      setCustomAlert('Enter a valid 11-character Indian IFSC code (e.g. HDFC0001234).');
+                      return;
+                    }
+                    formattedDetails = `${withdrawForm.bankName.trim() ? `${withdrawForm.bankName.trim()} | ` : ''}A/C: ${cleanAcc} | IFSC: ${cleanIfsc}`;
+                  } else if (withdrawMethod === 'paypal') {
+                    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(withdrawForm.paypalEmail.trim())) {
+                      setCustomAlert('Enter a valid PayPal email address.');
+                      return;
+                    }
+                    formattedDetails = `PayPal: ${withdrawForm.paypalEmail.trim()}`;
+                  } else if (withdrawMethod === 'airtm') {
+                    if (withdrawForm.airtmAccount.trim().length < 3) {
+                      setCustomAlert('Enter a valid Airtm email or @username.');
+                      return;
+                    }
+                    formattedDetails = `Airtm: ${withdrawForm.airtmAccount.trim()}`;
+                  }
 
                   setIsWithdrawing(true);
-                  const newRequest: WithdrawalRequest = {
-                    id: Math.random().toString(36).slice(2, 11),
-                    userId: account?.loginid || 'guest',
-                    amount: parsedAmount,
-                    currency: withdrawMethod === 'deriv_wallet' ? withdrawForm.derivWalletCurrency : (account?.currency || 'USD'),
+                  const ok = await saveWithdrawalRequest({
+                    userId: realAccount.loginid,
+                    amount: Number(parsedAmount.toFixed(2)),
+                    currency: 'USD',
                     method: withdrawMethod,
                     details: formattedDetails,
-                    walletNickname: withdrawMethod === 'deriv_wallet' ? withdrawForm.derivWalletNickname.trim() : null,
-                    status: 'pending',
-                    timestamp: Date.now()
-                  };
-                  const ok = await saveWithdrawalRequest(newRequest);
+                    methodFields: {
+                      name: withdrawForm.name.trim(),
+                      binancePayId: withdrawForm.binancePayId.trim(),
+                      bep20Address: withdrawForm.bep20Address.trim(),
+                      upiId: withdrawForm.upi.trim(),
+                      bankHolder: withdrawForm.name.trim(),
+                      bankName: withdrawForm.bankName.trim(),
+                      bankAcc: withdrawForm.bankAcc.trim(),
+                      bankIfsc: withdrawForm.bankIfsc.trim().toUpperCase(),
+                      paypalEmail: withdrawForm.paypalEmail.trim(),
+                      airtmAccount: withdrawForm.airtmAccount.trim(),
+                    },
+                  });
                   setIsWithdrawing(false);
                   if (ok) {
-                    setCustomAlert('Withdrawal request submitted! Track real-time payout status under Refer & Earn → Payout History.');
+                    setCustomAlert(`Withdrawal submitted via ${getWithdrawMethodLabel(withdrawMethod)}! Track live approval status below in Payout History.`);
                     setWithdrawForm(prev => ({ ...prev, amount: '' }));
                     setCurrentView(AppView.REFER);
                   }
                 }}
-                className="w-full py-4 bg-red-600 rounded-2xl font-black text-sm uppercase shadow-lg shadow-red-600/20 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                className="w-full py-4 bg-red-600 hover:bg-red-500 rounded-2xl font-black text-sm uppercase shadow-lg shadow-red-600/20 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 transition-colors"
               >
                 {isWithdrawing ? (
                   <>
@@ -1558,13 +1678,14 @@ const App: React.FC = () => {
                     Processing...
                   </>
                 ) : (
-                  !withdrawForm.amount ? 'Enter Amount' :
-                  parseFloat(withdrawForm.amount) < 10 ? 'Min $10 Required' :
+                  !withdrawForm.amount ? `Withdraw via ${getWithdrawMethodLabel(withdrawMethod)}` :
+                  parseFloat(withdrawForm.amount) < 10 ? 'Min $10.00 Required' :
                   parseFloat(withdrawForm.amount) > referralBalance ? 'Insufficient Balance' :
-                  'Submit Request'
+                  `Submit ${getWithdrawMethodLabel(withdrawMethod)} Withdrawal`
                 )}
               </button>
             </div>
+            )}
           </div>
         );
 
@@ -1627,9 +1748,9 @@ const App: React.FC = () => {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-black uppercase italic">Your Referral Link</h3>
                 <div className="flex items-center gap-2">
-                  {account?.loginid && (
+                  {referralAccountId && (
                     <button
-                      onClick={() => void fetchUserReferralDashboard(account.loginid)}
+                      onClick={() => void fetchUserReferralDashboard(referralAccountId)}
                       disabled={isReferralDataLoading}
                       className="px-3 py-1.5 bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl text-[10px] font-black uppercase flex items-center gap-1 text-gray-300"
                     >
@@ -1638,11 +1759,17 @@ const App: React.FC = () => {
                     </button>
                   )}
                   <button 
-                    disabled={referralBalance < 10}
+                    disabled={!realAccount || referralBalance < 10}
                     onClick={() => setCurrentView(AppView.WITHDRAW)}
-                    className="px-4 py-1.5 bg-red-600 rounded-xl text-[10px] font-black uppercase shadow-lg shadow-red-600/20 disabled:opacity-50 disabled:grayscale"
+                    className={`px-4 py-1.5 rounded-xl text-[10px] font-black uppercase shadow-lg transition-all ${
+                      realAccount && referralBalance >= 10
+                        ? 'bg-emerald-500 hover:bg-emerald-400 text-black shadow-emerald-500/20'
+                        : 'bg-red-600 text-white shadow-red-600/20 opacity-50 grayscale cursor-not-allowed'
+                    }`}
                   >
-                    Withdraw Profit
+                    {realAccount && referralBalance >= 10
+                      ? `Withdraw ($${referralBalance.toFixed(2)})`
+                      : 'Withdraw ($10 Min)'}
                   </button>
                 </div>
               </div>
@@ -1664,6 +1791,87 @@ const App: React.FC = () => {
                 {!realAccount ? 'Open a Real Account to get your referral link.' : 'Share this link with friends. Clicks, visits, signups, and 2% trade commissions are logged live.'}
               </p>
             </div>
+
+            {/* Available Withdrawal Methods & Selection Card */}
+            <div className="bg-white/5 border border-white/10 p-5 sm:p-6 rounded-3xl space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-sm font-black uppercase italic text-white">Withdrawal Methods</h3>
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-bold text-emerald-300">
+                      Selected: {getWithdrawMethodLabel(withdrawMethod)}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-gray-400 mt-1">
+                    {!realAccount
+                      ? 'Open a Real Deriv Account to unlock referral withdrawals (min $10.00).'
+                      : referralBalance >= 10
+                      ? `Balance $${referralBalance.toFixed(2)} unlocked! Choose a method below and withdraw now.`
+                      : `Reach $10.00 to enable withdrawal ($${Math.max(0, 10 - referralBalance).toFixed(2)} remaining). Recommended: Binance Pay, USDT BEP20 & UPI.`}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={!realAccount || referralBalance < 10}
+                  onClick={() => setCurrentView(AppView.WITHDRAW)}
+                  className={`px-4 py-2.5 rounded-xl text-xs font-black uppercase flex items-center gap-1.5 transition-all shrink-0 ${
+                    realAccount && referralBalance >= 10
+                      ? 'bg-emerald-500 hover:bg-emerald-400 text-black shadow-lg shadow-emerald-500/20'
+                      : 'bg-white/5 border border-white/10 text-gray-500 cursor-not-allowed'
+                  }`}
+                >
+                  <Wallet className="w-3.5 h-3.5" />
+                  <span>
+                    {realAccount && referralBalance >= 10
+                      ? `Withdraw via ${getWithdrawMethodLabel(withdrawMethod)}`
+                      : 'Min $10 Required'}
+                  </span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {WITHDRAW_METHODS.map((m) => {
+                  const isSelected = withdrawMethod === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setWithdrawMethod(m.id)}
+                      className={`text-left p-3.5 rounded-2xl border transition-all space-y-1 ${
+                        isSelected
+                          ? 'bg-red-600/20 border-red-500 text-white'
+                          : m.recommended
+                          ? 'bg-emerald-500/[0.06] border-emerald-500/25 text-gray-200 hover:bg-emerald-500/10'
+                          : 'bg-black/30 border-white/10 text-gray-300 hover:bg-white/5'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-black text-white">{m.label}</span>
+                        {isSelected ? (
+                          <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded bg-red-600 text-white">
+                            Selected
+                          </span>
+                        ) : m.recommended ? (
+                          <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300">
+                            Recommended
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="text-[10px] text-gray-400">{m.speedNote}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <ReferralPromotionalKit
+              realAccountId={realAccount?.loginid || null}
+              onRequireRealAccount={() => {
+                void handleCreateOrOpenRealAccount();
+              }}
+              onPreviewWebPage={(campaign) => setPreviewPromoCampaign(campaign)}
+            />
 
             {(userReferralData?.trafficBySource?.length ?? 0) > 0 && (
               <div className="bg-white/5 border border-white/10 p-5 rounded-3xl space-y-3">
@@ -1733,13 +1941,43 @@ const App: React.FC = () => {
             </div>
 
             <div className="space-y-3">
-              <h3 className="text-sm font-black uppercase italic px-2">Payout History</h3>
-              {(Array.isArray(withdrawalRequests) ? withdrawalRequests : []).filter(r => r.userId === (account?.loginid || 'guest')).length === 0 ? (
-                <div className="p-4 bg-white/5 rounded-2xl border border-white/5 text-center">
-                  <p className="text-[10px] font-bold text-gray-500 uppercase">No payout history found</p>
-                </div>
-              ) : (
-                (Array.isArray(withdrawalRequests) ? withdrawalRequests : []).filter(r => r.userId === (account?.loginid || 'guest')).map(req => {
+              <div className="flex items-center justify-between px-2">
+                <h3 className="text-sm font-black uppercase italic">Your Real Withdrawals</h3>
+                {realAccount && (
+                  <span className="text-[10px] font-mono text-gray-400">Verified Real Account: {realAccount.loginid}</span>
+                )}
+              </div>
+              {(() => {
+                const ownRealIds = new Set<string>(allOwnAccountIds.filter((id) => !isDemoAccount(id)));
+                if (ownRealIds.size === 0) {
+                  return (
+                    <div className="p-4 bg-white/5 rounded-2xl border border-white/5 text-center">
+                      <p className="text-[10px] font-bold text-gray-500 uppercase">Open &amp; verify a Real account to view your real withdrawals</p>
+                    </div>
+                  );
+                }
+
+                const mergedMap = new Map<string, WithdrawalRequest>();
+                [
+                  ...(Array.isArray(userReferralData?.payoutHistory) ? userReferralData.payoutHistory : []),
+                  ...(Array.isArray(withdrawalRequests) ? withdrawalRequests : []),
+                ].forEach((r) => {
+                  if (!r || !r.id || !ownRealIds.has(r.userId)) return;
+                  mergedMap.set(r.id, r);
+                });
+                const ownPayouts = Array.from(mergedMap.values()).sort(
+                  (a, b) => Number(b.timestamp || 0) - Number(a.timestamp || 0)
+                );
+
+                if (ownPayouts.length === 0) {
+                  return (
+                    <div className="p-4 bg-white/5 rounded-2xl border border-white/5 text-center">
+                      <p className="text-[10px] font-bold text-gray-500 uppercase">No real withdrawal requests submitted yet</p>
+                    </div>
+                  );
+                }
+
+                return ownPayouts.map(req => {
                   const statusStr = String(req.status || 'pending').toLowerCase();
                   const statusBadge =
                     statusStr === 'paid' || statusStr === 'payment_successful'
@@ -1756,11 +1994,16 @@ const App: React.FC = () => {
                     <div key={req.id} className="bg-white/5 border border-white/5 p-4 rounded-2xl space-y-2">
                       <div className="flex items-center justify-between gap-2">
                         <div>
-                          <p className="text-sm font-black text-white">
-                            {req.amount.toFixed(getCurrencyConfig(req.currency || account?.currency || 'USD').decimals)} {req.currency || account?.currency || 'USD'}
-                          </p>
-                          <p className="text-[10px] font-bold text-gray-400 uppercase">
-                            {req.method.replace(/_/g, ' ')} • {format(req.timestamp, 'MMM dd, HH:mm')}
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="text-sm font-black text-white">
+                              ${Number(req.amount || 0).toFixed(2)} {req.currency || 'USD'}
+                            </p>
+                            <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-white/10 text-gray-200">
+                              {getWithdrawMethodLabel(req.method)}
+                            </span>
+                          </div>
+                          <p className="text-[10px] font-bold text-gray-400 uppercase mt-0.5">
+                            {format(req.timestamp, 'MMM dd, yyyy HH:mm')}
                           </p>
                         </div>
                         <div className="text-right">
@@ -1786,8 +2029,8 @@ const App: React.FC = () => {
                       )}
                     </div>
                   );
-                })
-              )}
+                });
+              })()}
             </div>
 
             <div className="space-y-3">
@@ -2933,6 +3176,36 @@ const App: React.FC = () => {
           window.history.pushState({}, '', '/');
           setIsAdminRoute(false);
         }}
+      />
+    );
+  }
+
+  const activePromoCampaign = previewPromoCampaign || (promoSlug ? getPromoCampaignBySlug(promoSlug) : null);
+  if (activePromoCampaign) {
+    return (
+      <PromoLandingPage
+        isPreview={Boolean(previewPromoCampaign)}
+        campaign={activePromoCampaign}
+        referrerId={
+          previewPromoCampaign
+            ? (realAccount?.loginid || account?.loginid || null)
+            : (localStorage.getItem('desi_ref') || null)
+        }
+        onSignup={signup}
+        onLogin={login}
+        onEnterTerminal={() => {
+          setPreviewPromoCampaign(null);
+          if (promoSlug) {
+            window.history.pushState({}, '', '/');
+            setPromoSlug(null);
+          }
+          setCurrentView(AppView.TRADE);
+        }}
+        onClosePreview={
+          previewPromoCampaign
+            ? () => setPreviewPromoCampaign(null)
+            : undefined
+        }
       />
     );
   }

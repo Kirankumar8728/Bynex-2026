@@ -3,6 +3,7 @@ import mysql, { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 import {
   AdminCredentialRecord,
   BalanceRecord,
+  buildUserReferralDirectory,
   EmailBroadcastRecord,
   EmailSubscriberRecord,
   KycLinksConfig,
@@ -365,6 +366,7 @@ export class UnifiedDatabase {
     const amount = Number(input.amount);
     if (!userId) throw new Error('User ID is required');
     if (!Number.isFinite(amount) || amount <= 0) throw new Error('Withdrawal amount must be a positive number');
+    if (amount + 1e-9 < 10) throw new Error('Minimum referral withdrawal is $10.00 USD');
 
     let conn: PoolConnection | null = null;
     try {
@@ -807,6 +809,13 @@ export class UnifiedDatabase {
         .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
         .slice(0, 150);
 
+      const [wdRows] = await this.pool.execute<RowDataPacket[]>(
+        `SELECT id, user_id, amount, currency, method, details, wallet_nickname, status, timestamp_ms, rejection_reason, status_note, transaction_id, updated_at
+         FROM withdrawal_requests WHERE user_id = ? ORDER BY timestamp_ms DESC LIMIT 100`,
+        [cleanId]
+      );
+      const payoutHistory = wdRows.map((w) => this.mapWithdrawalRow(w));
+
       return {
         userId: cleanId,
         balance: bal.balance,
@@ -819,6 +828,7 @@ export class UnifiedDatabase {
         trafficBySource: Object.values(sourceMap).sort((a, b) => b.clicks - a.clicks),
         referrals,
         history,
+        payoutHistory,
       };
     } catch (err) {
       this.fallbackToLocal(err);
@@ -847,6 +857,12 @@ export class UnifiedDatabase {
       const [wdCountRows] = await this.pool.execute<RowDataPacket[]>(
         `SELECT COUNT(*) AS cnt FROM withdrawal_requests WHERE status IN ('pending', 'payment_on_hold', 'payment_sent')`
       );
+      const [wdRows] = await this.pool.execute<RowDataPacket[]>(
+        `SELECT id, user_id, amount, currency, method, details, wallet_nickname, status, timestamp_ms, rejection_reason, status_note, transaction_id, updated_at
+         FROM withdrawal_requests ORDER BY timestamp_ms DESC LIMIT 250`
+      );
+
+      const withdrawalsList = wdRows.map((w) => this.mapWithdrawalRow(w));
 
       const events: ReferralEventRecord[] = eventRows.map((e) => ({
         id: String(e.id),
@@ -895,8 +911,23 @@ export class UnifiedDatabase {
         if (ev.eventType === 'signup') sourceMap[src].signups += 1;
       }
 
+      const balancesList = balRows.map((b) => ({
+        userId: String(b.user_id),
+        balance: Number(b.balance || 0),
+        referralsCount: Number(b.referrals_count || 0),
+        updatedAt: String(b.updated_at || ''),
+      }));
+
+      const usersDirectory = buildUserReferralDirectory({
+        balances: balancesList,
+        referrals,
+        trades,
+        events,
+        withdrawals: withdrawalsList,
+      });
+
       return {
-        totalUsers: balRows.length,
+        totalUsers: Math.max(balRows.length, usersDirectory.length),
         totalReferrals: referrals.length,
         totalClicks,
         totalVisits: visits,
@@ -910,12 +941,9 @@ export class UnifiedDatabase {
         referrals,
         events,
         trades,
-        balances: balRows.map((b) => ({
-          userId: String(b.user_id),
-          balance: Number(b.balance || 0),
-          referralsCount: Number(b.referrals_count || 0),
-          updatedAt: String(b.updated_at || ''),
-        })),
+        balances: balancesList,
+        withdrawals: withdrawalsList,
+        usersDirectory,
       };
     } catch (err) {
       this.fallbackToLocal(err);
@@ -1001,6 +1029,7 @@ export class UnifiedDatabase {
       referrals?: ReferralLinkRecord[];
       trades?: TradeReceipt[];
       events?: ReferralEventRecord[];
+      withdrawals?: Array<Partial<LocalWithdrawalRecord>>;
     },
     options?: { allowBalanceMutation?: boolean; scopeUserId?: string }
   ) {
@@ -1014,6 +1043,7 @@ export class UnifiedDatabase {
     let referralsImported = 0;
     let tradesImported = 0;
     let eventsImported = 0;
+    let withdrawalsImported = 0;
 
     let conn: PoolConnection | null = null;
     try {
@@ -1069,9 +1099,16 @@ export class UnifiedDatabase {
           if (!userId || !contractId) continue;
           const tradeKey = `${userId}:${contractId}`;
           const [res] = await conn.execute(
-            `INSERT IGNORE INTO referral_trades
+            `INSERT INTO referral_trades
              (trade_key, user_id, contract_id, buy_price, profit, commission, referrer_id, awarded_to, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE
+               buy_price = VALUES(buy_price),
+               profit = VALUES(profit),
+               commission = VALUES(commission),
+               referrer_id = VALUES(referrer_id),
+               awarded_to = VALUES(awarded_to),
+               created_at = VALUES(created_at)`,
             [
               tradeKey,
               userId,
@@ -1118,8 +1155,57 @@ export class UnifiedDatabase {
         }
       }
 
+      if (allowBalances && Array.isArray(payload.withdrawals)) {
+        for (const w of payload.withdrawals) {
+          const userId = String(w.userId || '').trim();
+          const amount = Number(w.amount);
+          if (!userId || !Number.isFinite(amount) || amount <= 0) continue;
+          if (scopeId && userId !== scopeId) continue;
+          const id = String(w.id || '').trim() || `wd_${crypto.randomBytes(8).toString('hex')}`;
+          const tsMs = typeof w.timestamp === 'number' && Number.isFinite(w.timestamp)
+            ? w.timestamp
+            : Date.parse(String(w.timestamp || '')) || Date.now();
+          const status = normalizeWithdrawalStatus(w.status);
+          const nowIso = w.updatedAt || new Date().toISOString();
+          const [res] = await conn.execute(
+            `INSERT INTO withdrawal_requests
+             (id, user_id, amount, currency, method, details, wallet_nickname, status, timestamp_ms, rejection_reason, status_note, transaction_id, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE
+               amount = VALUES(amount),
+               currency = VALUES(currency),
+               method = VALUES(method),
+               details = VALUES(details),
+               wallet_nickname = VALUES(wallet_nickname),
+               status = VALUES(status),
+               rejection_reason = VALUES(rejection_reason),
+               status_note = VALUES(status_note),
+               transaction_id = VALUES(transaction_id),
+               updated_at = VALUES(updated_at)`,
+            [
+              id,
+              userId,
+              Number(amount.toFixed(8)),
+              String(w.currency || 'USD').trim().toUpperCase().slice(0, 16) || 'USD',
+              String(w.method || 'deriv_wallet').trim() || 'deriv_wallet',
+              String(w.details || '').trim(),
+              w.walletNickname ? String(w.walletNickname).trim().slice(0, 128) : null,
+              status,
+              tsMs,
+              w.rejectionReason ? String(w.rejectionReason) : null,
+              w.statusNote ? String(w.statusNote) : null,
+              w.transactionId ? String(w.transactionId) : null,
+              nowIso,
+            ]
+          );
+          if ((res as { affectedRows?: number }).affectedRows) {
+            withdrawalsImported++;
+          }
+        }
+      }
+
       await conn.commit();
-      return { balancesImported, referralsImported, tradesImported, eventsImported };
+      return { balancesImported, referralsImported, tradesImported, eventsImported, withdrawalsImported };
     } catch (err) {
       if (conn) await conn.rollback().catch(() => undefined);
       this.fallbackToLocal(err);

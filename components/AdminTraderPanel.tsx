@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { PartnerVerificationPanel } from './PartnerVerificationPanel';
+import { getWithdrawMethodLabel, isRecommendedWithdrawMethod } from '../src/data/withdrawMethods';
 
 interface AdminAuthStatus {
   envConfigured: boolean;
@@ -70,6 +71,21 @@ interface AdminReferralSummary {
     balance: number;
     referralsCount: number;
     updatedAt: string;
+  }>;
+  withdrawals?: AdminWithdrawal[];
+  usersDirectory?: Array<{
+    userId: string;
+    balance: number;
+    totalCommissionEarned: number;
+    clicks: number;
+    visits: number;
+    signups: number;
+    activeReferrals: number;
+    conversionRate: number;
+    payoutsCount: number;
+    payoutsRequestedTotal: number;
+    payoutsSuccessfulTotal: number;
+    lastActivityAt: string;
   }>;
   storage: {
     engine: 'mysql' | 'local';
@@ -337,9 +353,27 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
   }, [adminToken, authHeaders]);
 
   useEffect(() => {
-    if (adminToken) {
+    if (!adminToken) return;
+    void fetchAllAdminData();
+
+    const refreshOnSignal = () => {
       void fetchAllAdminData();
+    };
+    window.addEventListener('BYNEX_REFERRALS_RESTORED', refreshOnSignal);
+    let ch: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      ch = new BroadcastChannel('bynex_referrals_updated');
+      ch.onmessage = refreshOnSignal;
     }
+    const interval = setInterval(() => {
+      void fetchAllAdminData();
+    }, 25000);
+
+    return () => {
+      window.removeEventListener('BYNEX_REFERRALS_RESTORED', refreshOnSignal);
+      if (ch) ch.close();
+      clearInterval(interval);
+    };
   }, [adminToken, fetchAllAdminData]);
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
@@ -426,8 +460,18 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
       const imp = json.imported;
       setNotice({
         type: 'ok',
-        text: `Imported ${imp.balancesImported} balances, ${imp.referralsImported} referrals, ${imp.tradesImported} trades, ${imp.eventsImported} click/signup events.`,
+        text: `Restored ${imp.balancesImported ?? 0} user balances, ${imp.referralsImported ?? 0} referrals, ${imp.tradesImported ?? 0} trades, ${imp.eventsImported ?? 0} traffic events, and ${imp.withdrawalsImported ?? 0} payout records. All user Refer & Earn dashboards now reflect the restored dataset.`,
       });
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          const ch = new BroadcastChannel('bynex_referrals_updated');
+          ch.postMessage({ type: 'restored', at: Date.now() });
+          ch.close();
+        }
+        window.dispatchEvent(new Event('BYNEX_REFERRALS_RESTORED'));
+      } catch {
+        // ignore cross-tab notification error
+      }
       await fetchAllAdminData();
     } catch (err: unknown) {
       setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Invalid import file' });
@@ -789,14 +833,41 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
   // ============================================================================
   // Authenticated /admintrader Dashboard
   // ============================================================================
+  const refQuery = refSearch.trim().toLowerCase();
+
+  const filteredUsersDirectory = (summary?.usersDirectory || []).filter((u) => {
+    if (!refQuery) return true;
+    return u.userId.toLowerCase().includes(refQuery);
+  });
+
   const filteredEvents = (summary?.events || []).filter((ev) => {
-    const q = refSearch.trim().toLowerCase();
-    if (!q) return true;
+    if (!refQuery) return true;
     return (
-      ev.referrerId.toLowerCase().includes(q) ||
-      (ev.referredUserId || '').toLowerCase().includes(q) ||
-      ev.source.toLowerCase().includes(q) ||
-      ev.eventType.toLowerCase().includes(q)
+      ev.referrerId.toLowerCase().includes(refQuery) ||
+      (ev.referredUserId || '').toLowerCase().includes(refQuery) ||
+      ev.source.toLowerCase().includes(refQuery) ||
+      ev.eventType.toLowerCase().includes(refQuery)
+    );
+  });
+
+  const filteredTrades = (summary?.trades || []).filter((t) => {
+    if (!refQuery) return true;
+    return (
+      t.userId.toLowerCase().includes(refQuery) ||
+      t.awardedTo.toLowerCase().includes(refQuery) ||
+      (t.referrerId || '').toLowerCase().includes(refQuery) ||
+      t.contractId.toLowerCase().includes(refQuery)
+    );
+  });
+
+  const filteredPayoutHistory = (summary?.withdrawals || withdrawals || []).filter((w) => {
+    if (!refQuery) return true;
+    return (
+      w.userId.toLowerCase().includes(refQuery) ||
+      w.method.toLowerCase().includes(refQuery) ||
+      w.details.toLowerCase().includes(refQuery) ||
+      (w.transactionId || '').toLowerCase().includes(refQuery) ||
+      String(w.status).toLowerCase().includes(refQuery)
     );
   });
 
@@ -963,7 +1034,7 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
                   Refer &amp; Earn Backup &amp; Restore
                 </h2>
                 <p className="text-xs text-gray-400 mt-1">
-                  Download full referral traffic, clicks, signups, balances, and trade commissions, or upload a CSV/JSON backup to restore into {summary?.storage?.engine === 'mysql' ? 'Hostinger MySQL' : 'Local Storage'}.
+                  Download all users&apos; earnings, link clicks, signups, active referrals, traffic logs, and payout history, or upload a CSV/JSON backup to restore into {summary?.storage?.engine === 'mysql' ? 'Hostinger MySQL' : 'Local Storage'} for all users.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -985,7 +1056,7 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
                 </button>
                 <label className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-black uppercase cursor-pointer flex items-center gap-1.5">
                   {importing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                  <span>{importing ? 'Importing...' : 'Upload CSV/JSON'}</span>
+                  <span>{importing ? 'Restoring...' : 'Restore CSV/JSON'}</span>
                   <input
                     type="file"
                     accept=".json,.csv,application/json,text/csv"
@@ -995,6 +1066,89 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
                   />
                 </label>
               </div>
+            </div>
+
+            {/* All Users Refer & Earn Directory */}
+            <div className="bg-[#111722] border border-white/10 rounded-2xl overflow-hidden">
+              <div className="p-4 border-b border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-xs font-black uppercase text-white">All Users Refer &amp; Earn Directory ({filteredUsersDirectory.length})</h3>
+                  <p className="text-[11px] text-gray-400 mt-0.5">Click any User ID to filter traffic, commissions, and payout logs below.</p>
+                </div>
+                <div className="flex items-center gap-2 w-full sm:w-auto">
+                  <div className="relative flex-1 sm:w-72">
+                    <Search className="w-3.5 h-3.5 text-gray-500 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      value={refSearch}
+                      onChange={(e) => setRefSearch(e.target.value)}
+                      placeholder="Filter user ID, source, TX ID..."
+                      className="w-full bg-[#090d14] border border-white/10 rounded-xl pl-8 pr-3 py-1.5 text-xs text-white outline-none focus:border-red-500/60"
+                    />
+                  </div>
+                  {refSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setRefSearch('')}
+                      className="px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-[11px] font-bold text-gray-300 shrink-0"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {filteredUsersDirectory.length === 0 ? (
+                <div className="p-8 text-center text-xs text-gray-400">
+                  No user referral records found yet.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-[#090d14] text-gray-400 uppercase font-mono text-[10px]">
+                      <tr>
+                        <th className="px-4 py-2.5">User ID</th>
+                        <th className="px-4 py-2.5 text-right">Available Earnings</th>
+                        <th className="px-4 py-2.5 text-right">Total 2% Earned</th>
+                        <th className="px-4 py-2.5 text-right">Link Clicks</th>
+                        <th className="px-4 py-2.5 text-right">Signups</th>
+                        <th className="px-4 py-2.5 text-right">Active Referrals</th>
+                        <th className="px-4 py-2.5 text-right">Conv. Rate</th>
+                        <th className="px-4 py-2.5 text-right">Payouts (Req / Paid)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5">
+                      {filteredUsersDirectory.map((u) => (
+                        <tr key={u.userId} className="hover:bg-white/[0.03]">
+                          <td className="px-4 py-2.5">
+                            <button
+                              type="button"
+                              onClick={() => setRefSearch(refSearch === u.userId ? '' : u.userId)}
+                              className="font-mono font-bold text-white hover:text-emerald-400 transition-colors text-left"
+                              title="Filter logs by this user"
+                            >
+                              {u.userId}
+                            </button>
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono font-bold text-amber-400 tabular-nums">
+                            ${u.balance.toFixed(2)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono font-bold text-emerald-400 tabular-nums">
+                            ${u.totalCommissionEarned.toFixed(4)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono text-blue-300 tabular-nums">{u.clicks}</td>
+                          <td className="px-4 py-2.5 text-right font-mono text-emerald-300 tabular-nums">{u.signups}</td>
+                          <td className="px-4 py-2.5 text-right font-mono text-white tabular-nums">{u.activeReferrals}</td>
+                          <td className="px-4 py-2.5 text-right font-mono text-gray-300 tabular-nums">{u.conversionRate}%</td>
+                          <td className="px-4 py-2.5 text-right font-mono text-gray-300 tabular-nums">
+                            {u.payoutsCount} (${u.payoutsRequestedTotal.toFixed(2)} / ${u.payoutsSuccessfulTotal.toFixed(2)})
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
 
             {/* Traffic Sources */}
@@ -1018,17 +1172,7 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
             {/* Referral Clicks & Signup History Table */}
             <div className="bg-[#111722] border border-white/10 rounded-2xl overflow-hidden">
               <div className="p-4 border-b border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <h3 className="text-xs font-black uppercase text-white">Referral Traffic, Clicks &amp; Signups Log</h3>
-                <div className="relative w-full sm:w-72">
-                  <Search className="w-3.5 h-3.5 text-gray-500 absolute left-3 top-2.5" />
-                  <input
-                    type="text"
-                    value={refSearch}
-                    onChange={(e) => setRefSearch(e.target.value)}
-                    placeholder="Filter referrer, client, source..."
-                    className="w-full bg-[#090d14] border border-white/10 rounded-xl pl-8 pr-3 py-1.5 text-xs text-white outline-none focus:border-red-500/60"
-                  />
-                </div>
+                <h3 className="text-xs font-black uppercase text-white">Referral Traffic, Clicks &amp; Signups Log ({filteredEvents.length})</h3>
               </div>
 
               {filteredEvents.length === 0 ? (
@@ -1078,9 +1222,9 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
             {/* Commission & Balance Ledger */}
             <div className="bg-[#111722] border border-white/10 rounded-2xl overflow-hidden">
               <div className="p-4 border-b border-white/10">
-                <h3 className="text-xs font-black uppercase text-white">Refer &amp; Earn Commission History</h3>
+                <h3 className="text-xs font-black uppercase text-white">Refer &amp; Earn Commission History ({filteredTrades.length})</h3>
               </div>
-              {(summary?.trades || []).length === 0 ? (
+              {filteredTrades.length === 0 ? (
                 <div className="p-8 text-center text-xs text-gray-400">
                   No commission payouts recorded yet.
                 </div>
@@ -1098,7 +1242,7 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/5">
-                      {summary!.trades.slice(0, 100).map((t) => (
+                      {filteredTrades.slice(0, 100).map((t) => (
                         <tr key={`${t.userId}:${t.contractId}`} className="hover:bg-white/[0.02]">
                           <td className="px-4 py-2.5 font-mono text-emerald-400">{t.awardedTo}</td>
                           <td className="px-4 py-2.5 font-mono text-white">{t.userId}</td>
@@ -1112,6 +1256,71 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
                           </td>
                         </tr>
                       ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* Payout History Overview */}
+            <div className="bg-[#111722] border border-white/10 rounded-2xl overflow-hidden">
+              <div className="p-4 border-b border-white/10 flex items-center justify-between gap-2">
+                <h3 className="text-xs font-black uppercase text-white">All Users Payout History ({filteredPayoutHistory.length})</h3>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('withdrawals')}
+                  className="text-[11px] font-bold text-emerald-400 hover:text-emerald-300"
+                >
+                  Manage Payouts →
+                </button>
+              </div>
+              {filteredPayoutHistory.length === 0 ? (
+                <div className="p-8 text-center text-xs text-gray-400">
+                  No payout requests recorded yet.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-[#090d14] text-gray-400 uppercase font-mono text-[10px]">
+                      <tr>
+                        <th className="px-4 py-2.5">User ID</th>
+                        <th className="px-4 py-2.5">Method</th>
+                        <th className="px-4 py-2.5">Destination</th>
+                        <th className="px-4 py-2.5">Status</th>
+                        <th className="px-4 py-2.5 text-right">Amount</th>
+                        <th className="px-4 py-2.5 text-right">Date</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5">
+                      {filteredPayoutHistory.slice(0, 100).map((w) => {
+                        const badge = getWdStatusBadge(w.status);
+                        return (
+                          <tr key={w.id} className="hover:bg-white/[0.02]">
+                            <td className="px-4 py-2.5 font-mono text-white">{w.userId}</td>
+                            <td className="px-4 py-2.5">
+                              <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase whitespace-nowrap ${
+                                isRecommendedWithdrawMethod(w.method)
+                                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                  : 'bg-white/10 text-gray-200'
+                              }`}>
+                                {getWithdrawMethodLabel(w.method)}
+                              </span>
+                            </td>
+                            <td className="px-4 py-2.5 font-mono text-[11px] text-gray-400 max-w-[220px] truncate">{w.details}</td>
+                            <td className="px-4 py-2.5">
+                              <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${badge.cls}`}>
+                                {badge.label}
+                              </span>
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono font-bold text-white tabular-nums">
+                              ${Number(w.amount || 0).toFixed(2)} {w.currency || 'USD'}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono text-[11px] text-gray-400">
+                              {format(new Date(w.timestamp), 'MMM dd, HH:mm')}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1220,8 +1429,14 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
                       </div>
 
                       <div className="bg-[#090d14] border border-white/5 rounded-xl p-3 text-xs space-y-1.5">
-                        <div className="flex flex-wrap justify-between gap-2">
-                          <span className="text-gray-400 uppercase font-bold">{w.method.replace(/_/g, ' ')}</span>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
+                            isRecommendedWithdrawMethod(w.method)
+                              ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                              : 'bg-white/10 text-gray-200'
+                          }`}>
+                            {getWithdrawMethodLabel(w.method)}
+                          </span>
                           <span className="font-mono text-white break-all">{w.details}</span>
                         </div>
                         {w.walletNickname && (

@@ -177,6 +177,96 @@ const requireAdminAuth = (req: express.Request, res: express.Response, next: exp
   next();
 };
 
+interface VerifiedDerivAccount {
+  loginid: string;
+  isVirtual: boolean;
+  currency: string;
+}
+
+const derivTokenCache = new Map<string, { accounts: VerifiedDerivAccount[]; expiresAt: number }>();
+
+const isVirtualDerivAccount = (loginid: string, accountType?: string, isVirtualFlag?: boolean): boolean => {
+  const id = String(loginid || '').toUpperCase().trim();
+  if (id.startsWith('DOT') || id.startsWith('VR')) return true;
+  if (id.startsWith('ROT') || id.startsWith('CR') || id.startsWith('MF')) return false;
+  if (accountType === 'demo') return true;
+  if (accountType === 'real') return false;
+  return Boolean(isVirtualFlag);
+};
+
+const extractDerivUserToken = (req: express.Request): string | null => {
+  const bearer = extractBearerToken(req);
+  if (bearer && !adminSessions.has(bearer)) {
+    return bearer;
+  }
+  const sessionToken = req.session?.tokens?.access_token;
+  const sessionExpires = req.session?.tokens?.expires_at || 0;
+  if (sessionToken && sessionExpires > Date.now()) {
+    return sessionToken;
+  }
+  return null;
+};
+
+const invalidateDerivTokenCache = (token?: string | null) => {
+  if (!token) return;
+  const key = crypto.createHash('sha256').update(token).digest('hex');
+  derivTokenCache.delete(key);
+};
+
+const resolveAuthenticatedDerivAccounts = async (
+  req: express.Request
+): Promise<{ token: string; accounts: VerifiedDerivAccount[] } | null> => {
+  const token = extractDerivUserToken(req);
+  if (!token) return null;
+
+  const cacheKey = crypto.createHash('sha256').update(token).digest('hex');
+  const cached = derivTokenCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return { token, accounts: cached.accounts };
+  }
+
+  try {
+    const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+    if (!token.includes('.')) {
+      const appId = (process.env.VITE_DERIV_APP_ID || process.env.VITE_DERIV_CLIENT_ID || '33xFQTNLPkYu8CHmWGiE2').trim();
+      if (appId) headers['Deriv-App-ID'] = appId;
+    }
+    const resp = await fetch('https://api.derivws.com/trading/v1/options/accounts', {
+      method: 'GET',
+      headers,
+    });
+    if (!resp.ok) {
+      derivTokenCache.delete(cacheKey);
+      return null;
+    }
+    const json = await resp.json() as { data?: Array<Record<string, unknown>> };
+    const rows = Array.isArray(json?.data) ? json.data : [];
+    const accounts: VerifiedDerivAccount[] = rows
+      .map((row) => {
+        const loginid = String(row.account_id || row.loginid || '').trim();
+        const accountType = row.account_type ? String(row.account_type) : undefined;
+        const isVirtualFlag = typeof row.is_virtual === 'boolean' ? row.is_virtual : undefined;
+        return {
+          loginid,
+          isVirtual: isVirtualDerivAccount(loginid, accountType, isVirtualFlag),
+          currency: String(row.currency || 'USD').trim().toUpperCase(),
+        };
+      })
+      .filter((a) => Boolean(a.loginid));
+
+    if (accounts.length === 0) return null;
+
+    if (derivTokenCache.size > 500) {
+      const firstKey = derivTokenCache.keys().next().value;
+      if (firstKey) derivTokenCache.delete(firstKey);
+    }
+    derivTokenCache.set(cacheKey, { accounts, expiresAt: Date.now() + 5 * 60 * 1000 });
+    return { token, accounts };
+  } catch {
+    return null;
+  }
+};
+
 const getSmtpConfig = () => {
   const host = (process.env.SMTP_HOST || '').trim();
   const user = (process.env.SMTP_USER || '').trim();
@@ -456,6 +546,7 @@ async function startServer() {
   });
 
   app.post("/api/deriv/logout", (req: express.Request, res: express.Response) => {
+    invalidateDerivTokenCache(req.session?.tokens?.access_token || extractBearerToken(req));
     if (req.session) {
       req.session.destroy(() => {
         res.json({ success: true });
@@ -468,32 +559,173 @@ async function startServer() {
   // ============================================================================
   // Withdrawals & Balances Routes
   // ============================================================================
+  const ALLOWED_WITHDRAWAL_METHODS = new Set([
+    'binance_pay',
+    'crypto_usdt_bep20',
+    'upi',
+    'paypal',
+    'bank_india',
+    'airtm',
+  ]);
+
+  const validateAndFormatWithdrawalDetails = (
+    method: string,
+    rawFields: Record<string, unknown>,
+    fallbackDetails: string
+  ): { ok: true; details: string } | { ok: false; error: string } => {
+    const clean = (v: unknown, maxLen = 120) =>
+      typeof v === 'string' ? v.replace(/[\r\n<>]/g, ' ').trim().slice(0, maxLen) : '';
+    const holderName = clean(rawFields.name, 80);
+
+    switch (method) {
+      case 'binance_pay': {
+        const payId = clean(rawFields.binancePayId || fallbackDetails, 100);
+        if (payId.length < 4) {
+          return { ok: false, error: 'Enter a valid Binance Pay ID, UID, or Binance email.' };
+        }
+        return {
+          ok: true,
+          details: `Binance Pay ID: ${payId}${holderName ? ` | Name: ${holderName}` : ''}`,
+        };
+      }
+      case 'crypto_usdt_bep20': {
+        const addr = clean(rawFields.bep20Address || fallbackDetails, 80);
+        if (!/^0x[a-fA-F0-9]{40}$/.test(addr)) {
+          return { ok: false, error: 'Enter a valid USDT BEP20 (BSC) wallet address starting with 0x (42 characters).' };
+        }
+        return {
+          ok: true,
+          details: `USDT (BEP20): ${addr}`,
+        };
+      }
+      case 'upi': {
+        const upiId = clean(rawFields.upiId || fallbackDetails, 96);
+        if (!/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,32}$/.test(upiId)) {
+          return { ok: false, error: 'Enter a valid UPI ID (e.g. name@okaxis or 9876543210@ybl).' };
+        }
+        return {
+          ok: true,
+          details: `UPI ID: ${upiId}${holderName ? ` | Name: ${holderName}` : ''}`,
+        };
+      }
+      case 'paypal': {
+        const email = clean(rawFields.paypalEmail || fallbackDetails, 120);
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          return { ok: false, error: 'Enter a valid PayPal email address.' };
+        }
+        return {
+          ok: true,
+          details: `PayPal: ${email}${holderName ? ` | Name: ${holderName}` : ''}`,
+        };
+      }
+      case 'bank_india': {
+        const bankName = clean(rawFields.bankName, 80);
+        const bankAcc = clean(rawFields.bankAcc, 32).replace(/\s+/g, '');
+        const bankIfsc = clean(rawFields.bankIfsc, 16).toUpperCase();
+        const acctName = clean(rawFields.bankHolder || holderName, 80);
+        if (!acctName || acctName.length < 2) {
+          return { ok: false, error: 'Enter the Bank Account Holder Name.' };
+        }
+        if (!/^[a-zA-Z0-9]{6,24}$/.test(bankAcc)) {
+          return { ok: false, error: 'Enter a valid Indian Bank Account Number (6–24 characters).' };
+        }
+        if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(bankIfsc)) {
+          return { ok: false, error: 'Enter a valid 11-character Indian IFSC Code (e.g. HDFC0001234).' };
+        }
+        return {
+          ok: true,
+          details: `${bankName ? `${bankName} | ` : ''}A/C: ${bankAcc} | IFSC: ${bankIfsc} | Name: ${acctName}`,
+        };
+      }
+      case 'airtm': {
+        const airtmAccount = clean(rawFields.airtmAccount || fallbackDetails, 120);
+        const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(airtmAccount);
+        const isHandle = /^@?[a-zA-Z0-9._-]{3,40}$/.test(airtmAccount);
+        if (!isEmail && !isHandle) {
+          return { ok: false, error: 'Enter a valid Airtm registered email or @username.' };
+        }
+        return {
+          ok: true,
+          details: `Airtm: ${airtmAccount}${holderName ? ` | Name: ${holderName}` : ''}`,
+        };
+      }
+      default:
+        return { ok: false, error: 'Unsupported withdrawal method.' };
+    }
+  };
+
   const handleCreateWithdrawal = async (req: express.Request, res: express.Response) => {
-    const { userId, amount, currency, method, details, walletNickname } = req.body || {};
-    if (typeof userId !== 'string' || !userId.trim()) {
+    const authUser = await resolveAuthenticatedDerivAccounts(req);
+    if (!authUser) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required. Please sign in with your Deriv account to withdraw.',
+      });
+    }
+
+    const { userId, amount, currency, method, details, methodFields } = req.body || {};
+    const cleanUserId = typeof userId === 'string' ? userId.trim() : '';
+    if (!cleanUserId) {
       return res.status(400).json({ success: false, error: "User ID is required" });
     }
-    const parsedAmount = Number(amount);
-    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
-      return res.status(400).json({ success: false, error: "Invalid withdrawal amount" });
+
+    const verifiedAccount = authUser.accounts.find((a) => a.loginid === cleanUserId);
+    if (!verifiedAccount) {
+      return res.status(403).json({
+        success: false,
+        error: "Unauthorized account. Withdrawals are only permitted for your own verified Deriv account.",
+      });
     }
-    if (typeof method !== 'string' || !method.trim() || typeof details !== 'string' || !details.trim()) {
-      return res.status(400).json({ success: false, error: "Withdrawal method and details are required" });
+    if (verifiedAccount.isVirtual) {
+      return res.status(403).json({
+        success: false,
+        error: "A verified Real Deriv account is required to withdraw referral earnings.",
+      });
+    }
+
+    const parsedAmount = Number(amount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount < 10) {
+      return res.status(400).json({
+        success: false,
+        error: "Minimum withdrawal amount is $10.00 USD.",
+      });
+    }
+
+    const cleanMethod = typeof method === 'string' ? method.trim().toLowerCase() : '';
+    if (!ALLOWED_WITHDRAWAL_METHODS.has(cleanMethod)) {
+      return res.status(400).json({
+        success: false,
+        error: "Please select an approved withdrawal method (Binance Pay, Crypto USDT BEP20, UPI, Bank Transfer India, PayPal, or Airtm).",
+      });
+    }
+
+    const rawFields =
+      methodFields && typeof methodFields === 'object' && !Array.isArray(methodFields)
+        ? (methodFields as Record<string, unknown>)
+        : {};
+    const formatted = validateAndFormatWithdrawalDetails(
+      cleanMethod,
+      rawFields,
+      typeof details === 'string' ? details : ''
+    );
+    if (!formatted.ok) {
+      return res.status(400).json({ success: false, error: formatted.error });
     }
 
     try {
       const record = await db.createWithdrawal({
-        userId: userId.trim(),
-        amount: parsedAmount,
+        userId: verifiedAccount.loginid,
+        amount: Number(parsedAmount.toFixed(2)),
         currency: typeof currency === 'string' && currency.trim() ? currency.trim().toUpperCase().slice(0, 16) : 'USD',
-        method: method.trim(),
-        details: details.trim(),
-        walletNickname: typeof walletNickname === 'string' && walletNickname.trim() ? walletNickname.trim().slice(0, 128) : null,
+        method: cleanMethod,
+        details: formatted.details,
+        walletNickname: null,
       });
       res.json({ success: true, id: record.id, withdrawal: record });
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : "Failed to save withdrawal";
-      const statusCode = msg === 'Insufficient balance' ? 400 : 500;
+      const statusCode =
+        msg === 'Insufficient balance' || msg.includes('Minimum referral withdrawal') ? 400 : 500;
       res.status(statusCode).json({ success: false, error: msg });
     }
   };
@@ -501,19 +733,25 @@ async function startServer() {
   app.post("/api/w-requests", handleCreateWithdrawal);
   app.post("/api/withdrawals", handleCreateWithdrawal);
 
-  // Public user-scoped withdrawal list (admin route returns all withdrawals)
+  // Authenticated user-scoped real withdrawal list (admin session returns all)
   const handleGetWithdrawals = async (req: express.Request, res: express.Response) => {
     try {
-      const userId = typeof req.query.userId === 'string' ? req.query.userId.trim() : '';
       const adminSess = getAdminSession(req);
-      const data = await db.getWithdrawals(200);
+      const data = await db.getWithdrawals(300);
       if (adminSess) {
         return res.json(data);
       }
-      if (!userId) {
+      const authUser = await resolveAuthenticatedDerivAccounts(req);
+      if (!authUser) {
+        return res.status(401).json({ success: false, error: "Authentication required to view withdrawals" });
+      }
+      const verifiedRealIds = new Set(
+        authUser.accounts.filter((a) => !a.isVirtual).map((a) => a.loginid)
+      );
+      if (verifiedRealIds.size === 0) {
         return res.json([]);
       }
-      return res.json(data.filter((w) => w.userId === userId));
+      return res.json(data.filter((w) => verifiedRealIds.has(w.userId)));
     } catch (error: unknown) {
       console.error("[API] Failed to fetch withdrawals:", error);
       res.status(500).json({ error: "Failed to read withdrawal database" });
@@ -851,6 +1089,16 @@ async function startServer() {
     if (!userId) {
       return res.json({ balance: 0, totalReferrals: 0 });
     }
+    const adminSess = getAdminSession(req);
+    if (!adminSess) {
+      const authUser = await resolveAuthenticatedDerivAccounts(req);
+      if (!authUser) {
+        return res.status(401).json({ success: false, error: 'Authentication required' });
+      }
+      if (!authUser.accounts.some((a) => a.loginid === userId)) {
+        return res.status(403).json({ success: false, error: 'Forbidden account lookup' });
+      }
+    }
     try {
       const rec = await db.getBalance(userId);
       res.json({
@@ -868,6 +1116,16 @@ async function startServer() {
     if (!userId) {
       return res.status(400).json({ success: false, error: 'userId is required' });
     }
+    const adminSess = getAdminSession(req);
+    if (!adminSess) {
+      const authUser = await resolveAuthenticatedDerivAccounts(req);
+      if (!authUser) {
+        return res.status(401).json({ success: false, error: 'Authentication required' });
+      }
+      if (!authUser.accounts.some((a) => a.loginid === userId)) {
+        return res.status(403).json({ success: false, error: 'Forbidden account lookup' });
+      }
+    }
     try {
       const dashboard = await db.getUserReferralDashboard(userId);
       res.json({ success: true, ...dashboard });
@@ -877,28 +1135,80 @@ async function startServer() {
   });
 
   const buildCsvFromExport = (data: Awaited<ReturnType<typeof db.exportReferralData>>) => {
-    const header = ['record_type', 'id', 'referrer_id', 'referred_user_id', 'user_id', 'contract_id', 'event_type', 'source', 'buy_price', 'profit', 'commission', 'balance', 'referrals_count', 'timestamp'];
+    const header = [
+      'record_type',
+      'id',
+      'referrer_id',
+      'referred_user_id',
+      'user_id',
+      'contract_id',
+      'event_type',
+      'source',
+      'buy_price',
+      'profit',
+      'commission',
+      'balance',
+      'referrals_count',
+      'timestamp',
+      'currency',
+      'method',
+      'details',
+      'wallet_nickname',
+      'status',
+      'status_note',
+      'transaction_id',
+      'amount',
+    ];
     const lines = [header.join(',')];
 
     for (const b of data.balances) {
       lines.push([
         'balance', '', b.userId, '', b.userId, '', 'balance_snapshot', '', '', '', '',
-        b.balance, b.referralsCount, b.updatedAt
+        b.balance, b.referralsCount, b.updatedAt, '', '', '', '', '', '', '', ''
       ].map(sanitizeCsvCell).join(','));
     }
     for (const r of data.referrals) {
       lines.push([
-        'referral', `${r.referrerId}:${r.referredUserId}`, r.referrerId, r.referredUserId, r.referredUserId, '', 'referral_link', '', '', '', '', '', '', r.firstTradedAt
+        'referral', `${r.referrerId}:${r.referredUserId}`, r.referrerId, r.referredUserId, r.referredUserId, '', 'referral_link', '', '', '', '', '', '', r.firstTradedAt,
+        '', '', '', '', '', '', '', ''
       ].map(sanitizeCsvCell).join(','));
     }
     for (const ev of data.events) {
       lines.push([
-        'event', ev.id, ev.referrerId, ev.referredUserId || '', ev.referredUserId || '', '', ev.eventType, ev.source, '', '', '', '', '', ev.timestamp
+        'event', ev.id, ev.referrerId, ev.referredUserId || '', ev.referredUserId || '', '', ev.eventType, ev.source, '', '', '', '', '', ev.timestamp,
+        '', '', ev.landingPath || '/', '', '', '', '', ''
       ].map(sanitizeCsvCell).join(','));
     }
     for (const t of data.trades) {
       lines.push([
-        'trade', t.contractId, t.referrerId || '', t.userId, t.userId, t.contractId, 'commission', 'trade', t.buyPrice, t.profit, t.commission, '', '', t.timestamp
+        'trade', t.contractId, t.referrerId || '', t.userId, t.userId, t.contractId, 'commission', 'trade', t.buyPrice, t.profit, t.commission, '', '', t.timestamp,
+        '', '', '', '', '', '', '', ''
+      ].map(sanitizeCsvCell).join(','));
+    }
+    for (const w of data.withdrawals) {
+      lines.push([
+        'withdrawal',
+        w.id,
+        '',
+        '',
+        w.userId,
+        '',
+        'payout',
+        'withdrawal',
+        '',
+        '',
+        '',
+        '',
+        '',
+        new Date(w.timestamp).toISOString(),
+        w.currency || 'USD',
+        w.method,
+        w.details,
+        w.walletNickname || '',
+        w.status,
+        w.statusNote || w.rejectionReason || '',
+        w.transactionId || '',
+        w.amount,
       ].map(sanitizeCsvCell).join(','));
     }
 
@@ -913,6 +1223,20 @@ async function startServer() {
       const referrals: Array<{ referrerId: string; referredUserId: string; firstTradedAt: string }> = [];
       const trades: Array<{ userId: string; contractId: string; buyPrice: number; profit: number; commission: number; referrerId: string | null; awardedTo: string; timestamp: string }> = [];
       const events: Array<{ id: string; eventType: 'click' | 'visit' | 'signup'; referrerId: string; referredUserId: string | null; source: string; landingPath: string; userAgentHash: string; timestamp: string }> = [];
+      const withdrawals: Array<{
+        id: string;
+        userId: string;
+        amount: number;
+        currency?: string;
+        method: string;
+        details: string;
+        walletNickname?: string | null;
+        status: WithdrawalStatus;
+        timestamp: number;
+        statusNote?: string | null;
+        transactionId?: string | null;
+        rejectionReason?: string | null;
+      }> = [];
 
       for (const row of rows) {
         const kind = (row.record_type || '').toLowerCase();
@@ -948,13 +1272,33 @@ async function startServer() {
             referrerId: row.referrer_id,
             referredUserId: row.referred_user_id || null,
             source: row.source || 'import',
-            landingPath: '/',
+            landingPath: row.details || '/',
             userAgentHash: '',
             timestamp: row.timestamp || new Date().toISOString(),
           });
+        } else if (kind === 'withdrawal' && row.user_id) {
+          const parsedAmt = Number(row.amount || row.balance || 0);
+          const parsedTs = Date.parse(row.timestamp || '') || Number(row.timestamp) || Date.now();
+          if (Number.isFinite(parsedAmt) && parsedAmt > 0) {
+            const normStatus = normalizeWithdrawalStatus(row.status);
+            withdrawals.push({
+              id: row.id || `wd_${crypto.randomBytes(8).toString('hex')}`,
+              userId: row.user_id,
+              amount: parsedAmt,
+              currency: row.currency || 'USD',
+              method: row.method || 'deriv_wallet',
+              details: row.details || '',
+              walletNickname: row.wallet_nickname || null,
+              status: normStatus,
+              timestamp: parsedTs,
+              statusNote: row.status_note || null,
+              transactionId: row.transaction_id || null,
+              rejectionReason: normStatus === 'payment_canceled' ? (row.status_note || null) : null,
+            });
+          }
         }
       }
-      return { balances, referrals, trades, events };
+      return { balances, referrals, trades, events, withdrawals };
     }
 
     const dataObj = (body.data && typeof body.data === 'object' ? body.data : body) as Record<string, unknown>;
@@ -963,6 +1307,7 @@ async function startServer() {
       referrals: Array.isArray(dataObj.referrals) ? dataObj.referrals : [],
       trades: Array.isArray(dataObj.trades) ? dataObj.trades : [],
       events: Array.isArray(dataObj.events) ? dataObj.events : [],
+      withdrawals: Array.isArray(dataObj.withdrawals) ? dataObj.withdrawals : [],
     };
   };
 
@@ -1472,6 +1817,12 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(rootDir, "dist");
+    app.use((req, res, next) => {
+      if (req.path.endsWith('.map') || /^\/server\.cjs/i.test(req.path)) {
+        return res.status(404).end();
+      }
+      next();
+    });
     app.use(express.static(distPath));
     app.get('*all', (_req: express.Request, res: express.Response) => {
       res.sendFile(path.join(distPath, "index.html"));

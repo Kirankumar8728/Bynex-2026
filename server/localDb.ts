@@ -131,6 +131,112 @@ export interface KycLinksConfig {
   updatedBy?: string | null;
 }
 
+export interface UserReferralDirectoryItem {
+  userId: string;
+  balance: number;
+  totalCommissionEarned: number;
+  clicks: number;
+  visits: number;
+  signups: number;
+  activeReferrals: number;
+  conversionRate: number;
+  payoutsCount: number;
+  payoutsRequestedTotal: number;
+  payoutsSuccessfulTotal: number;
+  lastActivityAt: string;
+}
+
+export function buildUserReferralDirectory(input: {
+  balances: Array<{ userId: string; balance: number; referralsCount: number; updatedAt?: string }>;
+  referrals: ReferralLinkRecord[];
+  trades: TradeReceipt[];
+  events: ReferralEventRecord[];
+  withdrawals: LocalWithdrawalRecord[];
+}): UserReferralDirectoryItem[] {
+  const userIds = new Set<string>();
+  for (const b of input.balances) if (b.userId?.trim()) userIds.add(b.userId.trim());
+  for (const r of input.referrals) if (r.referrerId?.trim()) userIds.add(r.referrerId.trim());
+  for (const e of input.events) if (e.referrerId?.trim()) userIds.add(e.referrerId.trim());
+  for (const t of input.trades) {
+    if (t.referrerId?.trim()) userIds.add(t.referrerId.trim());
+    if (t.awardedTo?.trim()) userIds.add(t.awardedTo.trim());
+  }
+  for (const w of input.withdrawals) if (w.userId?.trim()) userIds.add(w.userId.trim());
+
+  const balMap = new Map(input.balances.map((b) => [b.userId.trim(), b]));
+  const items: UserReferralDirectoryItem[] = [];
+
+  for (const userId of userIds) {
+    const bal = balMap.get(userId);
+    const userEvents = input.events.filter((e) => e.referrerId === userId);
+    const userReferrals = input.referrals.filter((r) => r.referrerId === userId);
+    const userTrades = input.trades.filter((t) => t.referrerId === userId || t.awardedTo === userId);
+    const userWithdrawals = input.withdrawals.filter((w) => w.userId === userId);
+
+    const clicksOnly = userEvents.filter((e) => e.eventType === 'click').length;
+    const visits = userEvents.filter((e) => e.eventType === 'visit').length;
+    const clicks = clicksOnly + visits;
+    const eventSignups = userEvents.filter((e) => e.eventType === 'signup').length;
+    const signups = Math.max(eventSignups, userReferrals.length);
+    const activeReferrals = Math.max(Number(bal?.referralsCount || 0), userReferrals.length);
+    const totalCommissionEarned = Number(
+      userTrades.reduce((sum, t) => sum + (Number(t.commission) || 0), 0).toFixed(6)
+    );
+    const payoutsCount = userWithdrawals.length;
+    const payoutsRequestedTotal = Number(
+      userWithdrawals
+        .filter((w) => normalizeWithdrawalStatus(w.status) !== 'payment_canceled')
+        .reduce((sum, w) => sum + (Number(w.amount) || 0), 0)
+        .toFixed(2)
+    );
+    const payoutsSuccessfulTotal = Number(
+      userWithdrawals
+        .filter((w) => normalizeWithdrawalStatus(w.status) === 'payment_successful')
+        .reduce((sum, w) => sum + (Number(w.amount) || 0), 0)
+        .toFixed(2)
+    );
+
+    const candidateDates = [
+      bal?.updatedAt || '',
+      ...userEvents.map((e) => e.timestamp),
+      ...userTrades.map((t) => t.timestamp),
+      ...userReferrals.map((r) => r.firstTradedAt),
+      ...userWithdrawals.map((w) => w.updatedAt || new Date(w.timestamp).toISOString()),
+    ].filter(Boolean);
+    let lastActivityAt = '';
+    let maxMs = 0;
+    for (const dt of candidateDates) {
+      const ms = Date.parse(dt);
+      if (Number.isFinite(ms) && ms > maxMs) {
+        maxMs = ms;
+        lastActivityAt = dt;
+      }
+    }
+
+    items.push({
+      userId,
+      balance: Number(bal?.balance || 0),
+      totalCommissionEarned,
+      clicks,
+      visits,
+      signups,
+      activeReferrals,
+      conversionRate: clicks > 0 ? Number(((signups / clicks) * 100).toFixed(2)) : 0,
+      payoutsCount,
+      payoutsRequestedTotal,
+      payoutsSuccessfulTotal,
+      lastActivityAt,
+    });
+  }
+
+  return items.sort(
+    (a, b) =>
+      b.totalCommissionEarned + b.balance - (a.totalCommissionEarned + a.balance) ||
+      b.activeReferrals - a.activeReferrals ||
+      b.clicks - a.clicks
+  );
+}
+
 interface DatabaseSchema {
   version: 2;
   balances: Record<string, BalanceRecord>;
@@ -395,6 +501,12 @@ export class LocalDatabase {
       .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
       .slice(0, 150);
 
+    const payoutHistory = this.data.withdrawals
+      .filter((w) => w.userId === cleanId)
+      .sort((a, b) => b.timestamp - a.timestamp)
+      .slice(0, 100)
+      .map((w) => ({ ...w }));
+
     const totalTraffic = clicks + visits;
     return {
       userId: cleanId,
@@ -408,6 +520,7 @@ export class LocalDatabase {
       trafficBySource: Object.values(sourceMap).sort((a, b) => b.clicks - a.clicks),
       referrals: referrals.sort((a, b) => Date.parse(b.firstTradedAt) - Date.parse(a.firstTradedAt)),
       history,
+      payoutHistory,
     };
   }
 
@@ -444,8 +557,17 @@ export class LocalDatabase {
       if (ev.eventType === 'signup') sourceMap[src].signups += 1;
     }
 
+    const balancesList = balanceEntries.map(([userId, rec]) => ({ userId, ...rec }));
+    const usersDirectory = buildUserReferralDirectory({
+      balances: balancesList,
+      referrals: referredUsers,
+      trades: tradeValues,
+      events: this.data.referralEvents,
+      withdrawals: this.data.withdrawals,
+    });
+
     return {
-      totalUsers: balanceEntries.length,
+      totalUsers: Math.max(balanceEntries.length, usersDirectory.length),
       totalReferrals: referredUsers.length,
       totalClicks,
       totalVisits: visits,
@@ -465,7 +587,12 @@ export class LocalDatabase {
       trades: [...tradeValues]
         .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
         .slice(0, 200),
-      balances: balanceEntries.map(([userId, rec]) => ({ userId, ...rec })),
+      balances: balancesList,
+      withdrawals: [...this.data.withdrawals]
+        .sort((a, b) => b.timestamp - a.timestamp)
+        .slice(0, 250)
+        .map((w) => ({ ...w })),
+      usersDirectory,
     };
   }
 
@@ -501,6 +628,7 @@ export class LocalDatabase {
       referrals?: ReferralLinkRecord[];
       trades?: TradeReceipt[];
       events?: ReferralEventRecord[];
+      withdrawals?: Array<Partial<LocalWithdrawalRecord>>;
     },
     options?: { allowBalanceMutation?: boolean; scopeUserId?: string }
   ) {
@@ -511,6 +639,7 @@ export class LocalDatabase {
       let referralsImported = 0;
       let tradesImported = 0;
       let eventsImported = 0;
+      let withdrawalsImported = 0;
 
       if (allowBalances && Array.isArray(payload.balances)) {
         for (const b of payload.balances) {
@@ -535,7 +664,8 @@ export class LocalDatabase {
           if (!referrerId || !referredUserId || referrerId === referredUserId) continue;
           if (scopeId && referrerId !== scopeId) continue;
           const refKey = `${referrerId}:${referredUserId}`;
-          if (!this.data.referrals[refKey]) {
+          if (!this.data.referrals[refKey] || allowBalances) {
+            const isNew = !this.data.referrals[refKey];
             this.data.referrals[refKey] = {
               referrerId,
               referredUserId,
@@ -546,7 +676,7 @@ export class LocalDatabase {
               bal.referralsCount,
               Object.values(this.data.referrals).filter((item) => item.referrerId === referrerId).length
             );
-            referralsImported++;
+            if (isNew) referralsImported++;
           }
         }
       }
@@ -557,19 +687,18 @@ export class LocalDatabase {
           const contractId = String(t.contractId || '').trim();
           if (!userId || !contractId) continue;
           const tradeKey = `${userId}:${contractId}`;
-          if (!this.data.trades[tradeKey]) {
-            this.data.trades[tradeKey] = {
-              userId,
-              contractId,
-              buyPrice: Number(t.buyPrice || 0),
-              profit: Number(t.profit || 0),
-              commission: Number(t.commission || 0),
-              referrerId: t.referrerId ? String(t.referrerId).trim() : null,
-              awardedTo: String(t.awardedTo || t.referrerId || userId).trim(),
-              timestamp: t.timestamp || new Date().toISOString(),
-            };
-            tradesImported++;
-          }
+          const isNew = !this.data.trades[tradeKey];
+          this.data.trades[tradeKey] = {
+            userId,
+            contractId,
+            buyPrice: Number(t.buyPrice || 0),
+            profit: Number(t.profit || 0),
+            commission: Number(t.commission || 0),
+            referrerId: t.referrerId ? String(t.referrerId).trim() : null,
+            awardedTo: String(t.awardedTo || t.referrerId || userId).trim(),
+            timestamp: t.timestamp || new Date().toISOString(),
+          };
+          if (isNew) tradesImported++;
         }
       }
 
@@ -601,8 +730,43 @@ export class LocalDatabase {
         }
       }
 
+      if (allowBalances && Array.isArray(payload.withdrawals)) {
+        const existingMap = new Map(this.data.withdrawals.map((w, idx) => [w.id, idx]));
+        for (const w of payload.withdrawals) {
+          const userId = String(w.userId || '').trim();
+          const amount = Number(w.amount);
+          if (!userId || !Number.isFinite(amount) || amount <= 0) continue;
+          if (scopeId && userId !== scopeId) continue;
+          const id = String(w.id || '').trim() || `wd_${crypto.randomBytes(8).toString('hex')}`;
+          const rec: LocalWithdrawalRecord = {
+            id,
+            userId,
+            amount: Number(amount.toFixed(8)),
+            currency: String(w.currency || 'USD').trim().toUpperCase().slice(0, 16) || 'USD',
+            method: String(w.method || 'deriv_wallet').trim() || 'deriv_wallet',
+            details: String(w.details || '').trim(),
+            walletNickname: w.walletNickname ? String(w.walletNickname).trim().slice(0, 128) : null,
+            status: normalizeWithdrawalStatus(w.status),
+            timestamp: normalizeTimestamp(w.timestamp),
+            rejectionReason: w.rejectionReason ? String(w.rejectionReason) : null,
+            statusNote: w.statusNote ? String(w.statusNote) : null,
+            transactionId: w.transactionId ? String(w.transactionId) : null,
+            updatedAt: w.updatedAt || new Date().toISOString(),
+          };
+          const existingIdx = existingMap.get(id);
+          if (existingIdx !== undefined) {
+            this.data.withdrawals[existingIdx] = rec;
+          } else {
+            this.data.withdrawals.push(rec);
+            existingMap.set(id, this.data.withdrawals.length - 1);
+            withdrawalsImported++;
+          }
+        }
+        this.data.withdrawals.sort((a, b) => b.timestamp - a.timestamp);
+      }
+
       await this.persist();
-      return { balancesImported, referralsImported, tradesImported, eventsImported };
+      return { balancesImported, referralsImported, tradesImported, eventsImported, withdrawalsImported };
     });
   }
 
@@ -622,6 +786,9 @@ export class LocalDatabase {
       }
       if (!Number.isFinite(amount) || amount <= 0) {
         throw new Error('Withdrawal amount must be a positive number');
+      }
+      if (amount + 1e-9 < 10) {
+        throw new Error('Minimum referral withdrawal is $10.00 USD');
       }
 
       const bal = this.ensureBalanceRecord(userId);
