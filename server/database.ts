@@ -10,6 +10,7 @@ import {
   LocalWithdrawalRecord,
   normalizeWithdrawalStatus,
   PushNotificationRecord,
+  PushSubscriberRecord,
   ReferralEventRecord,
   ReferralLinkRecord,
   TradeReceipt,
@@ -192,6 +193,18 @@ export class UnifiedDatabase {
         target_segment VARCHAR(64) NOT NULL DEFAULT 'all',
         sent_by VARCHAR(128) NOT NULL,
         created_at VARCHAR(64) NOT NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
+    await conn.execute(`
+      CREATE TABLE IF NOT EXISTS push_subscribers (
+        id VARCHAR(64) NOT NULL PRIMARY KEY,
+        client_token VARCHAR(128) NOT NULL UNIQUE,
+        user_id VARCHAR(128) NULL,
+        is_real_trader TINYINT(1) NOT NULL DEFAULT 0,
+        browser_permission VARCHAR(32) NOT NULL DEFAULT 'default',
+        subscribed_at VARCHAR(64) NOT NULL,
+        last_seen_at VARCHAR(64) NOT NULL
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     `);
 
@@ -1352,6 +1365,92 @@ export class UnifiedDatabase {
     } catch (err) {
       this.fallbackToLocal(err);
       return this.localDb.deleteNotification(id);
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Push Alert Subscribers
+  // --------------------------------------------------------------------------
+
+  async upsertPushSubscriber(input: {
+    clientToken: string;
+    userId?: string | null;
+    isRealTrader?: boolean;
+    browserPermission?: string;
+  }): Promise<PushSubscriberRecord> {
+    if (this.engine !== 'mysql' || !this.pool) {
+      return this.localDb.upsertPushSubscriber(input);
+    }
+    const now = new Date().toISOString();
+    const record: PushSubscriberRecord = {
+      id: `psub_${crypto.randomBytes(8).toString('hex')}`,
+      clientToken: input.clientToken.trim(),
+      userId: input.userId?.trim() || null,
+      isRealTrader: Boolean(input.isRealTrader),
+      browserPermission: (input.browserPermission || 'default').trim(),
+      subscribedAt: now,
+      lastSeenAt: now,
+    };
+    try {
+      await this.pool.execute(
+        `INSERT INTO push_subscribers (id, client_token, user_id, is_real_trader, browser_permission, subscribed_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           user_id = COALESCE(VALUES(user_id), user_id),
+           is_real_trader = VALUES(is_real_trader),
+           browser_permission = VALUES(browser_permission),
+           last_seen_at = VALUES(last_seen_at)`,
+        [
+          record.id,
+          record.clientToken,
+          record.userId,
+          record.isRealTrader ? 1 : 0,
+          record.browserPermission,
+          record.subscribedAt,
+          record.lastSeenAt,
+        ]
+      );
+      return record;
+    } catch (err) {
+      this.fallbackToLocal(err);
+      return this.localDb.upsertPushSubscriber(input);
+    }
+  }
+
+  async removePushSubscriber(clientToken: string): Promise<boolean> {
+    if (this.engine !== 'mysql' || !this.pool) {
+      return this.localDb.removePushSubscriber(clientToken);
+    }
+    try {
+      const [res] = await this.pool.execute('DELETE FROM push_subscribers WHERE client_token = ?', [clientToken.trim()]);
+      return Boolean((res as { affectedRows?: number }).affectedRows);
+    } catch (err) {
+      this.fallbackToLocal(err);
+      return this.localDb.removePushSubscriber(clientToken);
+    }
+  }
+
+  async getPushSubscribers(limit = 500): Promise<PushSubscriberRecord[]> {
+    const safeLimit = Math.max(1, Math.min(2000, Math.floor(limit)));
+    if (this.engine !== 'mysql' || !this.pool) {
+      return this.localDb.getPushSubscribers(safeLimit);
+    }
+    try {
+      const [rows] = await this.pool.execute<RowDataPacket[]>(
+        `SELECT * FROM push_subscribers ORDER BY last_seen_at DESC LIMIT ${safeLimit}`
+      );
+      return rows.map((r) => ({
+        id: String(r.id),
+        clientToken: String(r.client_token),
+        userId: r.user_id ? String(r.user_id) : null,
+        isRealTrader: Boolean(r.is_real_trader),
+        browserPermission: String(r.browser_permission || 'default'),
+        subscribedAt: String(r.subscribed_at),
+        lastSeenAt: String(r.last_seen_at),
+      }));
+    } catch (err) {
+      this.fallbackToLocal(err);
+      return this.localDb.getPushSubscribers(safeLimit);
     }
   }
 

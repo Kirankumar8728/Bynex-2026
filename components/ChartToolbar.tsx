@@ -6,8 +6,9 @@ import { useToolbar } from '../hooks/useToolbar';
 import { useDeriv } from '../hooks/useDeriv';
 import { 
   ChevronDown, Search, LineChart, Star, Pencil, Layout, RefreshCw, 
-  Camera, Maximize, Settings, Sun, Moon, Bell, Sparkles, HelpCircle, Brain
+  Camera, Maximize, Settings, Sun, Moon, Sparkles, HelpCircle, Brain
 } from 'lucide-react';
+import { NotificationCenter } from './NotificationCenter';
 
 interface ChartToolbarProps {
   timeframe: Timeframe;
@@ -273,14 +274,13 @@ export const ChartToolbar: React.FC<ChartToolbarProps> = ({
           <Settings className="w-4 h-4" />
         </button>
 
-        {/* Notifications */}
-        <button
-          className="p-2 text-gray-400 hover:text-white hover:bg-[#1e2530] rounded-lg transition-all relative"
-          title="Notifications"
-        >
-          <Bell className="w-4 h-4" />
-          <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-red-500" />
-        </button>
+        {/* Live In-App Trading Push Notifications (Chart Toolbar Bell) */}
+        <NotificationCenter
+          variant="toolbar"
+          onOpenEmailOptIn={() => {
+            window.dispatchEvent(new Event('OPEN_EMAIL_OPTIN_MODAL'));
+          }}
+        />
       </div>
     </div>
   );

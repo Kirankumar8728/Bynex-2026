@@ -1213,19 +1213,83 @@ async function startServer() {
   });
 
   // ============================================================================
-  // Push Notifications (Public Feed + Admin Broadcast)
+  // Push Notifications (Public Feed, Subscribers & Admin Broadcast)
   // ============================================================================
-  app.get("/api/notifications", async (_req: express.Request, res: express.Response) => {
+  app.get("/api/notifications", async (req: express.Request, res: express.Response) => {
     try {
-      const list = await db.getNotifications(25);
-      res.json({ success: true, notifications: list });
+      const includeAll = String(req.query.includeAll || '') === '1';
+      const isReal = String(req.query.isReal || '') === '1';
+      const isSubscriber = String(req.query.isSubscriber || '') === '1';
+      const list = await db.getNotifications(40);
+      const filtered = includeAll
+        ? list
+        : list.filter((n) => {
+            const seg = (n.targetSegment || 'all').toLowerCase();
+            if (seg === 'real_traders') return isReal;
+            if (seg === 'subscribers') return isSubscriber;
+            return true;
+          });
+      res.json({ success: true, notifications: filtered.slice(0, 25) });
     } catch (err: unknown) {
       res.status(500).json({ success: false, error: err instanceof Error ? err.message : 'Failed to load notifications' });
     }
   });
 
+  app.post("/api/notifications/subscribe", async (req: express.Request, res: express.Response) => {
+    const { clientToken, userId, isRealTrader, browserPermission } = req.body || {};
+    if (typeof clientToken !== 'string' || clientToken.trim().length < 8) {
+      return res.status(400).json({ success: false, error: 'Valid clientToken is required.' });
+    }
+    try {
+      const subscriber = await db.upsertPushSubscriber({
+        clientToken: clientToken.trim().slice(0, 120),
+        userId: typeof userId === 'string' && userId.trim() ? userId.trim().slice(0, 120) : null,
+        isRealTrader: Boolean(isRealTrader),
+        browserPermission: typeof browserPermission === 'string' ? browserPermission.trim().slice(0, 32) : 'default',
+      });
+      res.json({ success: true, subscriber });
+    } catch (err: unknown) {
+      res.status(500).json({ success: false, error: err instanceof Error ? err.message : 'Failed to save push subscription' });
+    }
+  });
+
+  app.post("/api/notifications/unsubscribe", async (req: express.Request, res: express.Response) => {
+    const { clientToken } = req.body || {};
+    if (typeof clientToken !== 'string' || !clientToken.trim()) {
+      return res.status(400).json({ success: false, error: 'clientToken is required.' });
+    }
+    try {
+      const removed = await db.removePushSubscriber(clientToken.trim());
+      res.json({ success: true, removed });
+    } catch (err: unknown) {
+      res.status(500).json({ success: false, error: err instanceof Error ? err.message : 'Failed to unsubscribe' });
+    }
+  });
+
+  app.get("/api/admin/push-subscribers", requireAdminAuth, async (_req: express.Request, res: express.Response) => {
+    try {
+      const [pushSubs, emailSubs] = await Promise.all([
+        db.getPushSubscribers(500),
+        db.getSubscribers(1000),
+      ]);
+      const emailOptedInCount = emailSubs.filter((s) => s.consentMarketing).length;
+      const realTraderPushCount = pushSubs.filter((s) => s.isRealTrader).length;
+      res.json({
+        success: true,
+        pushSubscribers: pushSubs,
+        counts: {
+          pushSubscribers: pushSubs.length,
+          emailSubscribers: emailOptedInCount,
+          realTraderPush: realTraderPushCount,
+        },
+      });
+    } catch (err: unknown) {
+      res.status(500).json({ success: false, error: err instanceof Error ? err.message : 'Failed to load push subscribers' });
+    }
+  });
+
   app.post("/api/admin/notifications", requireAdminAuth, async (req: express.Request, res: express.Response) => {
-    const { title, body, url, targetSegment } = req.body || {};
+    const { title, body, url, targetSegment, alsoSendEmail } = req.body || {};
     if (typeof title !== 'string' || !title.trim() || typeof body !== 'string' || !body.trim()) {
       return res.status(400).json({ success: false, error: 'Notification title and message body are required.' });
     }
@@ -1237,14 +1301,72 @@ async function startServer() {
 
     try {
       const adminUser = (req as express.Request & { adminUser?: string }).adminUser || 'admin';
+      const normalizedSegment = typeof targetSegment === 'string' && targetSegment.trim() ? targetSegment.trim() : 'all';
       const created = await db.createNotification({
         title: title.trim().slice(0, 180),
         body: body.trim().slice(0, 1000),
         url: safeUrl,
-        targetSegment: typeof targetSegment === 'string' ? targetSegment.trim() : 'all',
+        targetSegment: normalizedSegment,
         sentBy: adminUser,
       });
-      res.json({ success: true, notification: created });
+
+      const [pushSubs, emailSubs] = await Promise.all([
+        db.getPushSubscribers(500),
+        db.getSubscribers(1000),
+      ]);
+      const pushReach = normalizedSegment === 'real_traders'
+        ? pushSubs.filter((s) => s.isRealTrader).length
+        : pushSubs.length;
+
+      let emailsSent = 0;
+      const emailOptedIn = emailSubs.filter((s) => s.consentMarketing).map((s) => s.email);
+      if (alsoSendEmail && emailOptedIn.length > 0) {
+        const smtp = getSmtpConfig();
+        if (smtp.configured) {
+          try {
+            const transporter = nodemailer.createTransport({
+              host: smtp.host,
+              port: smtp.port,
+              secure: smtp.secure,
+              auth: { user: smtp.user, pass: smtp.pass },
+            });
+            for (const recipient of emailOptedIn) {
+              try {
+                await transporter.sendMail({
+                  from: smtp.from,
+                  to: recipient,
+                  subject: title.trim(),
+                  text: `${body.trim()}${safeUrl ? `\n\nLink: ${safeUrl}` : ''}\n\n---\nBynex Trader Alerts`,
+                });
+                emailsSent++;
+              } catch {
+                // continue sending remaining recipients
+              }
+            }
+            await db.recordEmailBroadcast({
+              subject: `[Push] ${title.trim()}`,
+              body: body.trim(),
+              recipientCount: emailOptedIn.length,
+              sentCount: emailsSent,
+              status: emailsSent === emailOptedIn.length ? 'sent' : 'partial_error',
+              errorSummary: null,
+              sentBy: adminUser,
+            });
+          } catch {
+            // non-fatal for push publish
+          }
+        }
+      }
+
+      res.json({
+        success: true,
+        notification: created,
+        deliverySummary: {
+          pushSubscribersReached: pushReach,
+          emailSubscribersMatched: emailOptedIn.length,
+          emailsSent,
+        },
+      });
     } catch (err: unknown) {
       res.status(500).json({ success: false, error: err instanceof Error ? err.message : 'Failed to publish notification' });
     }

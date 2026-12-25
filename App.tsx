@@ -28,6 +28,7 @@ import { AdminTraderPanel } from './components/AdminTraderPanel';
 import { EmailOptInModal } from './components/EmailOptInModal';
 import { NotificationCenter } from './components/NotificationCenter';
 import { KycVerificationModal } from './components/KycVerificationModal';
+import { NotificationProvider } from './contexts/NotificationContext';
 
 const TradingChart = lazy(() => import('./components/TradingChart'));
 import { 
@@ -656,16 +657,24 @@ const App: React.FC = () => {
     }
   }, [currentView, account?.loginid, fetchUserReferralDashboard]);
 
-  // Non-intrusive Email Alerts opt-in prompt after 14s of session dwell
+  // Non-intrusive Email Alerts opt-in prompt after 14s of session dwell + ChartToolbar trigger
   useEffect(() => {
-    if (isAdminRoute) return;
+    const handleOpenOptIn = () => setShowEmailOptInModal(true);
+    window.addEventListener('OPEN_EMAIL_OPTIN_MODAL', handleOpenOptIn);
+
+    if (isAdminRoute) {
+      return () => window.removeEventListener('OPEN_EMAIL_OPTIN_MODAL', handleOpenOptIn);
+    }
     if (localStorage.getItem('bynex_email_optin_done') || sessionStorage.getItem('bynex_email_optin_dismissed')) {
-      return;
+      return () => window.removeEventListener('OPEN_EMAIL_OPTIN_MODAL', handleOpenOptIn);
     }
     const timer = setTimeout(() => {
       setShowEmailOptInModal(true);
     }, 14000);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('OPEN_EMAIL_OPTIN_MODAL', handleOpenOptIn);
+    };
   }, [isAdminRoute]);
 
   // Recurring 30-Minute KYC Verification Reminder Popup (checks Real account KYC even while in Demo)
@@ -998,7 +1007,9 @@ const App: React.FC = () => {
                     underlying_symbol={selectedSymbol} 
                     timeframe={timeframe}
                     onTimeframeChange={setTimeframe}
-                    barrier={activeBarrier ?? (['HIGHER', 'LOWER', 'TOUCH', 'NOTOUCH', 'ONETOUCH'].includes(tradeType) ? userBarrier : undefined)}
+                    barrier={['HIGHER', 'LOWER', 'TOUCH', 'NOTOUCH', 'ONETOUCH'].includes(tradeType) ? userBarrier : activeBarrier}
+                    barrierEditable={['HIGHER', 'LOWER', 'TOUCH', 'NOTOUCH', 'ONETOUCH'].includes(tradeType)}
+                    onBarrierChange={setUserBarrier}
                     openPositions={filteredOpenPositions}
                     onMarketSelectorOpen={() => setShowMarketSelector(true)}
                     onSymbolSelect={setSelectedSymbol}
@@ -2928,6 +2939,11 @@ const App: React.FC = () => {
 
   if (isMobile) {
     return (
+      <NotificationProvider
+        userId={account?.loginid || null}
+        isRealTrader={Boolean(realAccount)}
+        isAdminRoute={isAdminRoute}
+      >
       <div 
         className="fixed inset-0 flex flex-col w-full bg-[#07090e] text-white overflow-hidden font-sans select-none"
       >
@@ -2977,7 +2993,9 @@ const App: React.FC = () => {
                         underlying_symbol={selectedSymbol} 
                         timeframe={timeframe}
                         onTimeframeChange={setTimeframe}
-                        barrier={activeBarrier ?? (['HIGHER', 'LOWER', 'TOUCH', 'NOTOUCH', 'ONETOUCH'].includes(tradeType) ? userBarrier : undefined)}
+                        barrier={['HIGHER', 'LOWER', 'TOUCH', 'NOTOUCH', 'ONETOUCH'].includes(tradeType) ? userBarrier : activeBarrier}
+                        barrierEditable={['HIGHER', 'LOWER', 'TOUCH', 'NOTOUCH', 'ONETOUCH'].includes(tradeType)}
+                        onBarrierChange={setUserBarrier}
                         openPositions={filteredOpenPositions}
                         onMarketSelectorOpen={() => setShowMarketSelector(true)}
                         onSymbolSelect={setSelectedSymbol}
@@ -3360,10 +3378,16 @@ const App: React.FC = () => {
           </div>
         )}
       </div>
+      </NotificationProvider>
     );
   }
 
   return (
+    <NotificationProvider
+      userId={account?.loginid || null}
+      isRealTrader={Boolean(realAccount)}
+      isAdminRoute={isAdminRoute}
+    >
     <div className="flex h-screen bg-[#05070c] text-white overflow-hidden font-sans">
       {/* Premium Collapsible Sidebar (Desktop Only) */}
       <Sidebar 
@@ -3744,6 +3768,7 @@ const App: React.FC = () => {
         </div>
       )}
     </div>
+    </NotificationProvider>
   );
 };
 

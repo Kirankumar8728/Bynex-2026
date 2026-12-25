@@ -63,6 +63,7 @@ export const EmailOptInModal: React.FC<EmailOptInModalProps> = ({
       }
 
       localStorage.setItem('bynex_email_optin_done', trimmedEmail);
+      window.dispatchEvent(new Event('BYNEX_SUBSCRIBER_UPDATED'));
       setSuccessMsg('Subscribed! You will receive trading updates and alerts.');
       onSubscribed?.(trimmedEmail);
       setTimeout(() => {

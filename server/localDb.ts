@@ -96,6 +96,16 @@ export interface PushNotificationRecord {
   createdAt: string;
 }
 
+export interface PushSubscriberRecord {
+  id: string;
+  clientToken: string;
+  userId: string | null;
+  isRealTrader: boolean;
+  browserPermission: string;
+  subscribedAt: string;
+  lastSeenAt: string;
+}
+
 export interface EmailBroadcastRecord {
   id: string;
   subject: string;
@@ -129,6 +139,7 @@ interface DatabaseSchema {
   referralEvents: ReferralEventRecord[];
   withdrawals: LocalWithdrawalRecord[];
   subscribers: EmailSubscriberRecord[];
+  pushSubscribers?: PushSubscriberRecord[];
   notifications: PushNotificationRecord[];
   emailBroadcasts: EmailBroadcastRecord[];
   adminCredential: AdminCredentialRecord | null;
@@ -178,6 +189,7 @@ const createEmptyDb = (): DatabaseSchema => ({
   referralEvents: [],
   withdrawals: [],
   subscribers: [],
+  pushSubscribers: [],
   notifications: [],
   emailBroadcasts: [],
   adminCredential: null,
@@ -226,6 +238,7 @@ export class LocalDatabase {
           }))
         : [],
       subscribers: Array.isArray(loaded.subscribers) ? loaded.subscribers : [],
+      pushSubscribers: Array.isArray(loaded.pushSubscribers) ? loaded.pushSubscribers : [],
       notifications: Array.isArray(loaded.notifications) ? loaded.notifications : [],
       emailBroadcasts: Array.isArray(loaded.emailBroadcasts) ? loaded.emailBroadcasts : [],
       adminCredential: loaded.adminCredential && typeof loaded.adminCredential === 'object' ? loaded.adminCredential : null,
@@ -872,6 +885,63 @@ export class LocalDatabase {
       }
       return false;
     });
+  }
+
+  // Push Alert Subscribers
+  async upsertPushSubscriber(input: {
+    clientToken: string;
+    userId?: string | null;
+    isRealTrader?: boolean;
+    browserPermission?: string;
+  }): Promise<PushSubscriberRecord> {
+    return this.runExclusive(async () => {
+      const list = Array.isArray(this.data.pushSubscribers) ? this.data.pushSubscribers : [];
+      this.data.pushSubscribers = list;
+      const now = new Date().toISOString();
+      const token = input.clientToken.trim();
+      const existing = list.find((s) => s.clientToken === token);
+      if (existing) {
+        existing.userId = input.userId !== undefined ? (input.userId?.trim() || null) : existing.userId;
+        if (input.isRealTrader !== undefined) existing.isRealTrader = Boolean(input.isRealTrader);
+        if (input.browserPermission) existing.browserPermission = input.browserPermission.trim();
+        existing.lastSeenAt = now;
+        await this.persist();
+        return { ...existing };
+      }
+      const record: PushSubscriberRecord = {
+        id: `psub_${crypto.randomBytes(8).toString('hex')}`,
+        clientToken: token,
+        userId: input.userId?.trim() || null,
+        isRealTrader: Boolean(input.isRealTrader),
+        browserPermission: (input.browserPermission || 'default').trim(),
+        subscribedAt: now,
+        lastSeenAt: now,
+      };
+      list.unshift(record);
+      await this.persist();
+      return { ...record };
+    });
+  }
+
+  async removePushSubscriber(clientToken: string): Promise<boolean> {
+    return this.runExclusive(async () => {
+      const list = Array.isArray(this.data.pushSubscribers) ? this.data.pushSubscribers : [];
+      const prevLen = list.length;
+      this.data.pushSubscribers = list.filter((s) => s.clientToken !== clientToken.trim());
+      if (this.data.pushSubscribers.length !== prevLen) {
+        await this.persist();
+        return true;
+      }
+      return false;
+    });
+  }
+
+  getPushSubscribers(limit = 500): PushSubscriberRecord[] {
+    const list = Array.isArray(this.data.pushSubscribers) ? this.data.pushSubscribers : [];
+    return [...list]
+      .sort((a, b) => Date.parse(b.lastSeenAt) - Date.parse(a.lastSeenAt))
+      .slice(0, Math.max(1, Math.min(2000, limit)))
+      .map((s) => ({ ...s }));
   }
 
   // Email Broadcast logs

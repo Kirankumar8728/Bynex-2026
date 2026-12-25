@@ -162,6 +162,16 @@ interface PushNotif {
   createdAt: string;
 }
 
+interface PushSubscriberItem {
+  id: string;
+  clientToken: string;
+  userId: string | null;
+  isRealTrader: boolean;
+  browserPermission: string;
+  subscribedAt: string;
+  lastSeenAt: string;
+}
+
 type AdminTab = 'referrals' | 'withdrawals' | 'emails' | 'push' | 'partners' | 'kyc';
 
 export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExitToApp }) => {
@@ -222,7 +232,14 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
   const [pushBody, setPushBody] = useState('');
   const [pushUrl, setPushUrl] = useState('');
   const [pushSegment, setPushSegment] = useState('all');
+  const [alsoEmailSubscribers, setAlsoEmailSubscribers] = useState(false);
   const [sendingPush, setSendingPush] = useState(false);
+  const [pushSubscribers, setPushSubscribers] = useState<PushSubscriberItem[]>([]);
+  const [pushCounts, setPushCounts] = useState<{
+    pushSubscribers: number;
+    emailSubscribers: number;
+    realTraderPush: number;
+  }>({ pushSubscribers: 0, emailSubscribers: 0, realTraderPush: 0 });
 
   // Configurable KYC links (POI & POA)
   const [kycPoiUrlInput, setKycPoiUrlInput] = useState('https://app.deriv.com/account/proof-of-identity');
@@ -259,12 +276,13 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
     if (!adminToken) return;
     setIsLoadingData(true);
     try {
-      const [refRes, wdRes, subRes, notifRes, kycRes] = await Promise.all([
+      const [refRes, wdRes, subRes, notifRes, kycRes, pushSubRes] = await Promise.all([
         fetch(`/api/admin/referrals?t=${Date.now()}`, { headers: authHeaders() }),
         fetch(`/api/admin/withdrawals?t=${Date.now()}`, { headers: authHeaders() }),
         fetch(`/api/admin/subscribers?t=${Date.now()}`, { headers: authHeaders() }),
-        fetch(`/api/notifications?t=${Date.now()}`),
+        fetch(`/api/notifications?includeAll=1&t=${Date.now()}`),
         fetch(`/api/kyc-links?t=${Date.now()}`),
+        fetch(`/api/admin/push-subscribers?t=${Date.now()}`, { headers: authHeaders() }),
       ]);
 
       if (refRes.status === 401) {
@@ -274,12 +292,13 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
         return;
       }
 
-      const [refData, wdData, subData, notifData, kycData] = await Promise.all([
+      const [refData, wdData, subData, notifData, kycData, pushSubData] = await Promise.all([
         refRes.json(),
         wdRes.json(),
         subRes.json(),
         notifRes.json(),
         kycRes.json().catch(() => null),
+        pushSubRes.json().catch(() => null),
       ]);
 
       if (refData?.success) setSummary(refData);
@@ -299,6 +318,16 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
         if (kycData.poiUrl) setKycPoiUrlInput(kycData.poiUrl);
         if (kycData.poaUrl) setKycPoaUrlInput(kycData.poaUrl);
         setKycLinksUpdatedInfo({ updatedAt: kycData.updatedAt || null, updatedBy: kycData.updatedBy || null });
+      }
+      if (pushSubData?.success) {
+        setPushSubscribers(Array.isArray(pushSubData.pushSubscribers) ? pushSubData.pushSubscribers : []);
+        if (pushSubData.counts) {
+          setPushCounts({
+            pushSubscribers: Number(pushSubData.counts.pushSubscribers || 0),
+            emailSubscribers: Number(pushSubData.counts.emailSubscribers || 0),
+            realTraderPush: Number(pushSubData.counts.realTraderPush || 0),
+          });
+        }
       }
     } catch (err: unknown) {
       setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Failed to refresh admin data' });
@@ -567,16 +596,34 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
           body: pushBody,
           url: pushUrl.trim() || undefined,
           targetSegment: pushSegment,
+          alsoSendEmail: alsoEmailSubscribers,
         }),
       });
       const json = await res.json();
       if (!res.ok || !json.success) {
         throw new Error(json.error || 'Failed to publish notification');
       }
-      setNotice({ type: 'ok', text: 'Push notification published to live users!' });
+
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          const ch = new BroadcastChannel('bynex_notifications');
+          ch.postMessage({ type: 'published', id: json.notification?.id });
+          ch.close();
+        }
+        window.dispatchEvent(new Event('BYNEX_NOTIFICATION_PUBLISHED'));
+      } catch {
+        // ignore cross-tab broadcast limitations
+      }
+
+      const d = json.deliverySummary;
+      const reachMsg = d
+        ? ` (${d.pushSubscribersReached} push subscriber(s)${d.emailsSent > 0 ? `, ${d.emailsSent} email(s) sent` : ''})`
+        : '';
+      setNotice({ type: 'ok', text: `In-app & push notification published live${reachMsg}!` });
       setPushTitle('');
       setPushBody('');
       setPushUrl('');
+      setAlsoEmailSubscribers(false);
       await fetchAllAdminData();
     } catch (err: unknown) {
       setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Push publish failed' });
@@ -1581,120 +1628,194 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
           </div>
         )}
 
-        {/* TAB 4: PUSH NOTIFICATIONS */}
+        {/* TAB 4: IN-TRADING-APP & SUBSCRIBER PUSH NOTIFICATIONS */}
         {activeTab === 'push' && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <form onSubmit={handleSendPush} className="bg-[#111722] border border-white/10 rounded-2xl p-5 space-y-4">
-              <h2 className="text-sm font-black uppercase text-white flex items-center gap-2">
-                <Bell className="w-4 h-4 text-red-500" />
-                Send Push Notification
-              </h2>
-              <p className="text-xs text-gray-400">
-                Broadcasts appear in users&apos; live notification feed and trigger native browser push notifications for users who enabled alerts.
-              </p>
-
-              <div>
-                <label className="block text-[10px] font-black uppercase text-gray-400 mb-1">Notification Title</label>
-                <input
-                  type="text"
-                  required
-                  maxLength={140}
-                  value={pushTitle}
-                  onChange={(e) => setPushTitle(e.target.value)}
-                  placeholder="Volatility Market Alert / Feature Update"
-                  className="w-full bg-[#090d14] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white outline-none focus:border-red-500/60"
-                />
+          <div className="space-y-5">
+            {/* Live Subscriber Reach KPIs */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="bg-[#111722] border border-white/10 rounded-2xl p-4">
+                <p className="text-[10px] font-black uppercase text-gray-400">Push Subscribers</p>
+                <p className="text-2xl font-black text-emerald-400 mt-1 tabular-nums">{pushCounts.pushSubscribers}</p>
+                <p className="text-[10px] text-gray-500 mt-0.5">Opted in via Bell / Toast</p>
               </div>
-
-              <div>
-                <label className="block text-[10px] font-black uppercase text-gray-400 mb-1">Message</label>
-                <textarea
-                  rows={4}
-                  required
-                  maxLength={800}
-                  value={pushBody}
-                  onChange={(e) => setPushBody(e.target.value)}
-                  placeholder="New multi-currency wallets and instant Refer & Earn tracking are now live..."
-                  className="w-full bg-[#090d14] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white outline-none focus:border-red-500/60"
-                />
+              <div className="bg-[#111722] border border-white/10 rounded-2xl p-4">
+                <p className="text-[10px] font-black uppercase text-gray-400">Real Trader Push</p>
+                <p className="text-2xl font-black text-amber-400 mt-1 tabular-nums">{pushCounts.realTraderPush}</p>
+                <p className="text-[10px] text-gray-500 mt-0.5">Active Real Account subscribers</p>
               </div>
+              <div className="bg-[#111722] border border-white/10 rounded-2xl p-4">
+                <p className="text-[10px] font-black uppercase text-gray-400">Email Subscribers</p>
+                <p className="text-2xl font-black text-cyan-400 mt-1 tabular-nums">{pushCounts.emailSubscribers || subscribers.length}</p>
+                <p className="text-[10px] text-gray-500 mt-0.5">Opted-in email alerts</p>
+              </div>
+              <div className="bg-[#111722] border border-white/10 rounded-2xl p-4">
+                <p className="text-[10px] font-black uppercase text-gray-400">Published Alerts</p>
+                <p className="text-2xl font-black text-white mt-1 tabular-nums">{notifications.length}</p>
+                <p className="text-[10px] text-gray-500 mt-0.5">Live in trading chart bell</p>
+              </div>
+            </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              <form onSubmit={handleSendPush} className="bg-[#111722] border border-white/10 rounded-2xl p-5 space-y-4">
+                <h2 className="text-sm font-black uppercase text-white flex items-center gap-2">
+                  <Bell className="w-4 h-4 text-red-500" />
+                  In-Trading-App &amp; Subscriber Push Notification
+                </h2>
+                <p className="text-xs text-gray-400 leading-relaxed">
+                  Publishes directly to the <strong>Chart Toolbar Bell</strong>, header Notifications drawer, pops up a live <strong>In-App Push Toast</strong> over the trading chart, and fires browser push alerts for subscribed traders.
+                </p>
+
                 <div>
-                  <label className="block text-[10px] font-black uppercase text-gray-400 mb-1">Optional Action URL</label>
+                  <label className="block text-[10px] font-black uppercase text-gray-400 mb-1">Notification Title</label>
                   <input
                     type="text"
-                    value={pushUrl}
-                    onChange={(e) => setPushUrl(e.target.value)}
-                    placeholder="https://... or /"
-                    className="w-full bg-[#090d14] border border-white/10 rounded-xl px-3.5 py-2 text-xs text-white font-mono outline-none"
+                    required
+                    maxLength={140}
+                    value={pushTitle}
+                    onChange={(e) => setPushTitle(e.target.value)}
+                    placeholder="Volatility Market Alert / Deposit Bonus Live"
+                    className="w-full bg-[#090d14] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white outline-none focus:border-red-500/60"
                   />
                 </div>
+
                 <div>
-                  <label className="block text-[10px] font-black uppercase text-gray-400 mb-1">Target Audience</label>
-                  <select
-                    value={pushSegment}
-                    onChange={(e) => setPushSegment(e.target.value)}
-                    className="w-full bg-[#090d14] border border-white/10 rounded-xl px-3.5 py-2 text-xs text-white outline-none"
-                  >
-                    <option value="all">All Active Users</option>
-                    <option value="real_traders">Real Account Traders</option>
-                    <option value="subscribers">Alert Subscribers</option>
-                  </select>
+                  <label className="block text-[10px] font-black uppercase text-gray-400 mb-1">Message</label>
+                  <textarea
+                    rows={4}
+                    required
+                    maxLength={800}
+                    value={pushBody}
+                    onChange={(e) => setPushBody(e.target.value)}
+                    placeholder="New multi-currency wallets and instant Refer & Earn tracking are now live..."
+                    className="w-full bg-[#090d14] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white outline-none focus:border-red-500/60"
+                  />
                 </div>
-              </div>
 
-              <button
-                type="submit"
-                disabled={sendingPush}
-                className="w-full py-3 bg-red-600 hover:bg-red-500 disabled:opacity-60 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2"
-              >
-                {sendingPush ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                <span>{sendingPush ? 'Publishing...' : 'Publish Push Notification'}</span>
-              </button>
-            </form>
-
-            <div className="bg-[#111722] border border-white/10 rounded-2xl overflow-hidden flex flex-col">
-              <div className="p-4 border-b border-white/10 flex items-center justify-between">
-                <h2 className="text-sm font-black uppercase text-white">Published Notifications ({notifications.length})</h2>
-                <ShieldCheck className="w-4 h-4 text-emerald-400" />
-              </div>
-              <div className="flex-1 max-h-[460px] overflow-y-auto divide-y divide-white/5">
-                {notifications.length === 0 ? (
-                  <div className="p-8 text-center text-xs text-gray-400">
-                    No push notifications published yet.
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-black uppercase text-gray-400 mb-1">Optional Action URL</label>
+                    <input
+                      type="text"
+                      value={pushUrl}
+                      onChange={(e) => setPushUrl(e.target.value)}
+                      placeholder="https://... or /"
+                      className="w-full bg-[#090d14] border border-white/10 rounded-xl px-3.5 py-2 text-xs text-white font-mono outline-none"
+                    />
                   </div>
-                ) : (
-                  notifications.map((n) => (
-                    <div key={n.id} className="p-4 flex items-start justify-between gap-3 hover:bg-white/[0.02]">
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-bold text-white">{n.title}</span>
-                          <span className="px-1.5 py-0.5 rounded bg-white/5 text-[9px] font-mono text-gray-400 uppercase">
-                            {n.targetSegment}
+                  <div>
+                    <label className="block text-[10px] font-black uppercase text-gray-400 mb-1">Target Audience</label>
+                    <select
+                      value={pushSegment}
+                      onChange={(e) => setPushSegment(e.target.value)}
+                      className="w-full bg-[#090d14] border border-white/10 rounded-xl px-3.5 py-2 text-xs text-white outline-none"
+                    >
+                      <option value="all">All Active Trading App Users</option>
+                      <option value="subscribers">Push &amp; Email Alert Subscribers Only</option>
+                      <option value="real_traders">Real Account Traders Only</option>
+                    </select>
+                  </div>
+                </div>
+
+                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-white/[0.03] border border-white/10 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={alsoEmailSubscribers}
+                    onChange={(e) => setAlsoEmailSubscribers(e.target.checked)}
+                    className="mt-0.5 accent-red-600 rounded"
+                  />
+                  <span className="text-[11px] text-gray-300 leading-snug">
+                    Also send this alert via <strong>Email (SMTP)</strong> to opted-in Email Subscribers ({subscribers.length})
+                    {!smtpConfigured && <span className="text-amber-400"> — configure SMTP in .env for email delivery</span>}
+                  </span>
+                </label>
+
+                <button
+                  type="submit"
+                  disabled={sendingPush}
+                  className="w-full py-3 bg-red-600 hover:bg-red-500 disabled:opacity-60 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2"
+                >
+                  {sendingPush ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                  <span>{sendingPush ? 'Publishing Live...' : 'Send In-App & Push Notification'}</span>
+                </button>
+              </form>
+
+              <div className="space-y-5">
+                <div className="bg-[#111722] border border-white/10 rounded-2xl overflow-hidden flex flex-col">
+                  <div className="p-4 border-b border-white/10 flex items-center justify-between">
+                    <h2 className="text-sm font-black uppercase text-white">Published In-App Notifications ({notifications.length})</h2>
+                    <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                  </div>
+                  <div className="flex-1 max-h-[290px] overflow-y-auto divide-y divide-white/5">
+                    {notifications.length === 0 ? (
+                      <div className="p-8 text-center text-xs text-gray-400">
+                        No push notifications published yet.
+                      </div>
+                    ) : (
+                      notifications.map((n) => (
+                        <div key={n.id} className="p-4 flex items-start justify-between gap-3 hover:bg-white/[0.02]">
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs font-bold text-white">{n.title}</span>
+                              <span className="px-1.5 py-0.5 rounded bg-white/5 text-[9px] font-mono text-emerald-300 uppercase">
+                                {n.targetSegment}
+                              </span>
+                            </div>
+                            <p className="text-xs text-gray-300 leading-relaxed">{n.body}</p>
+                            <p className="text-[10px] text-gray-500 font-mono">
+                              {format(new Date(n.createdAt), 'MMM dd, yyyy HH:mm')} • by {n.sentBy}
+                              {n.url && (
+                                <span className="inline-flex items-center gap-1 ml-2 text-emerald-400">
+                                  <ExternalLink className="w-3 h-3" /> {n.url}
+                                </span>
+                              )}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteNotification(n.id)}
+                            className="p-1.5 text-gray-500 hover:text-red-400 rounded-lg hover:bg-white/5 shrink-0"
+                            title="Delete notification"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                {/* Registered Push Subscribers List */}
+                <div className="bg-[#111722] border border-white/10 rounded-2xl overflow-hidden flex flex-col">
+                  <div className="p-4 border-b border-white/10 flex items-center justify-between">
+                    <h2 className="text-sm font-black uppercase text-white">Push Alert Subscribers ({pushSubscribers.length})</h2>
+                    <span className="text-[10px] font-mono text-emerald-400 uppercase">Live Opt-Ins</span>
+                  </div>
+                  <div className="max-h-[210px] overflow-y-auto divide-y divide-white/5">
+                    {pushSubscribers.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-gray-400">
+                        No push alert subscribers yet. Traders can tap <strong>Subscribe</strong> inside the Chart Bell or Header Bell.
+                      </div>
+                    ) : (
+                      pushSubscribers.map((sub) => (
+                        <div key={sub.id} className="p-3 flex items-center justify-between gap-2 text-xs hover:bg-white/[0.02]">
+                          <div className="min-w-0">
+                            <p className="font-mono font-bold text-white truncate">
+                              {sub.userId || sub.clientToken}
+                            </p>
+                            <p className="text-[10px] text-gray-400 flex items-center gap-2 mt-0.5">
+                              <span>{sub.isRealTrader ? 'Real Trader' : 'Demo / Guest'}</span>
+                              <span>•</span>
+                              <span>Browser: {sub.browserPermission}</span>
+                            </p>
+                          </div>
+                          <span className="text-[10px] font-mono text-gray-500 shrink-0">
+                            {format(new Date(sub.lastSeenAt), 'MMM dd, HH:mm')}
                           </span>
                         </div>
-                        <p className="text-xs text-gray-300 leading-relaxed">{n.body}</p>
-                        <p className="text-[10px] text-gray-500 font-mono">
-                          {format(new Date(n.createdAt), 'MMM dd, yyyy HH:mm')} • by {n.sentBy}
-                          {n.url && (
-                            <span className="inline-flex items-center gap-1 ml-2 text-emerald-400">
-                              <ExternalLink className="w-3 h-3" /> {n.url}
-                            </span>
-                          )}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteNotification(n.id)}
-                        className="p-1.5 text-gray-500 hover:text-red-400 rounded-lg hover:bg-white/5 shrink-0"
-                        title="Delete notification"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))
-                )}
+                      ))
+                    )}
+                  </div>
+                </div>
               </div>
             </div>
           </div>

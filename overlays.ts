@@ -116,8 +116,8 @@ export const registerCustomOverlays = () => {
   registerOverlay({
     name: 'barrier',
     totalStep: 2,
-    needDefaultPointFigure: true,
-    needDefaultXAxisFigure: true,
+    needDefaultPointFigure: false,
+    needDefaultXAxisFigure: false,
     needDefaultYAxisFigure: true,
     createPointFigures: ({ coordinates, bounding, precision, overlay }) => {
       if (coordinates.length === 0 || !overlay.points[0]) return [];
@@ -125,10 +125,17 @@ export const registerCustomOverlays = () => {
       const maxWidth = Math.max(80, bounding?.width || 300);
       const maxHeight = Math.max(60, bounding?.height || 200);
       const clampedY = Math.max(12, Math.min(maxHeight - 12, y));
-      const labelY = clampedY < 24 ? clampedY + 14 : clampedY - 8;
+      const labelY = clampedY < 26 ? clampedY + 15 : clampedY - 8;
       const price = overlay.points[0].value ?? 0;
       const decimals = precision?.price ?? 2;
-      return [
+      const extendData = (overlay as any).extendData || {};
+      const isEditable = Boolean(extendData.editable);
+      const isDragging = Boolean(extendData.dragging);
+      const offsetLabel = typeof extendData.offsetLabel === 'string' && extendData.offsetLabel
+        ? ` (${extendData.offsetLabel})`
+        : '';
+
+      const figures: any[] = [
         {
           type: 'line',
           attrs: {
@@ -138,6 +145,8 @@ export const registerCustomOverlays = () => {
             ]
           },
           style: {
+            color: isDragging ? '#fbbf24' : '#f59e0b',
+            size: isDragging ? 2.5 : 2,
             style: 'dashed',
             dashedValue: [4, 4]
           }
@@ -147,16 +156,59 @@ export const registerCustomOverlays = () => {
           attrs: {
             x: 10,
             y: labelY,
-            text: `BARRIER: ${price.toFixed(decimals)}`
+            text: `BARRIER: ${price.toFixed(decimals)}${offsetLabel}`
           },
           style: {
-            color: '#f59e0b',
+            color: isDragging ? '#fde68a' : '#f59e0b',
             size: 10,
             weight: 'bold',
             family: 'monospace'
           }
         }
       ];
+
+      if (isEditable) {
+        const handleW = 86;
+        const handleH = 18;
+        const handleX = Math.max(160, maxWidth - handleW - 10);
+        const handleY = Math.max(4, Math.min(maxHeight - handleH - 4, y - handleH / 2));
+        figures.push(
+          {
+            type: 'rect',
+            attrs: {
+              x: handleX,
+              y: handleY,
+              width: handleW,
+              height: handleH,
+              r: 6
+            },
+            style: {
+              style: 'stroke_fill',
+              color: isDragging ? 'rgba(245, 158, 11, 0.95)' : 'rgba(17, 23, 34, 0.9)',
+              borderColor: '#f59e0b',
+              borderSize: 1
+            }
+          },
+          {
+            type: 'text',
+            attrs: {
+              x: handleX + handleW / 2,
+              y: handleY + handleH / 2,
+              text: isDragging ? 'MOVING...' : '↕ DRAG LINE',
+              align: 'center',
+              baseline: 'middle'
+            },
+            style: {
+              color: isDragging ? '#090d14' : '#fbbf24',
+              size: 9,
+              weight: 'bold',
+              family: 'monospace'
+            }
+          }
+        );
+      }
+
+      return figures;
     }
   });
 

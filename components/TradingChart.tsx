@@ -41,6 +41,8 @@ interface TradingChartProps {
   timeframe: Timeframe;
   onTimeframeChange: (timeframe: Timeframe) => void;
   barrier?: string | number;
+  onBarrierChange?: (barrier: string) => void;
+  barrierEditable?: boolean;
   openPositions?: any[];
   onMarketSelectorOpen?: () => void;
   onSymbolSelect?: (symbol: string) => void;
@@ -57,6 +59,8 @@ const TradingChart: React.FC<TradingChartProps> = ({
   timeframe,
   onTimeframeChange,
   barrier,
+  onBarrierChange,
+  barrierEditable = false,
   openPositions = [],
   onMarketSelectorOpen,
   onSymbolSelect,
@@ -70,6 +74,14 @@ const TradingChart: React.FC<TradingChartProps> = ({
   const isDrawingBrushRef = useRef(false);
   const brushPointsRef = useRef<{ timestamp: number; value: number }[]>([]);
   const tempBrushOverlayIdRef = useRef<string | null>(null);
+  const isDraggingBarrierRef = useRef(false);
+  const currentBarrierLevelRef = useRef<number | null>(null);
+  const barrierRef = useRef(barrier);
+  barrierRef.current = barrier;
+  const onBarrierChangeRef = useRef(onBarrierChange);
+  onBarrierChangeRef.current = onBarrierChange;
+  const barrierEditableRef = useRef(barrierEditable);
+  barrierEditableRef.current = barrierEditable;
   
   const {
     state: chartState,
@@ -190,6 +202,10 @@ const TradingChart: React.FC<TradingChartProps> = ({
   const pingIntervalRef = useRef<any>(null);
   const barrierOverlayRef = useRef<string | null>(null);
   const positionOverlaysRef = useRef<Record<string, string>>({});
+  const lastPriceRef = useRef<number>(lastPrice);
+  lastPriceRef.current = lastPrice;
+  const candlesRef = useRef<any[]>(candles);
+  candlesRef.current = candles;
 
   // Initialize Chart
   useEffect(() => {
@@ -1074,41 +1090,298 @@ const TradingChart: React.FC<TradingChartProps> = ({
     };
   }, [drawingMode]);
 
-  // Handle Barrier overlay displaying
+  const getEffectiveSpot = useCallback(() => {
+    if (lastPriceRef.current && lastPriceRef.current > 0) return lastPriceRef.current;
+    const latest = candlesRef.current[candlesRef.current.length - 1];
+    return latest?.close ? Number(latest.close) : 0;
+  }, []);
+
+  const getBarrierDecimals = useCallback(() => {
+    const raw = barrierRef.current !== undefined && barrierRef.current !== null ? String(barrierRef.current).trim() : '';
+    const dotIdx = raw.indexOf('.');
+    if (dotIdx !== -1) {
+      const fracLen = raw.slice(dotIdx + 1).replace(/[^0-9]/g, '').length;
+      if (fracLen >= 2 && fracLen <= 5) return fracLen;
+    }
+    if (underlying_symbol.startsWith('frx')) {
+      const spot = getEffectiveSpot();
+      return spot > 0 && spot < 20 ? 5 : 3;
+    }
+    return 2;
+  }, [getEffectiveSpot, underlying_symbol]);
+
+  // Handle Barrier overlay displaying & live synchronization
   useEffect(() => {
     if (!chartRef.current) return;
+    if (isDraggingBarrierRef.current) return;
 
-    if (barrierOverlayRef.current) {
-      chartRef.current.removeOverlay(barrierOverlayRef.current);
-      barrierOverlayRef.current = null;
+    const removeBarrierOverlay = () => {
+      if (barrierOverlayRef.current && chartRef.current) {
+        chartRef.current.removeOverlay(barrierOverlayRef.current);
+        barrierOverlayRef.current = null;
+      }
+      currentBarrierLevelRef.current = null;
+    };
+
+    if (barrier === undefined || barrier === null || barrier === '') {
+      removeBarrierOverlay();
+      return;
     }
 
-    if (barrier !== undefined && barrier !== null && barrier !== '') {
-      let barrierLevel: number;
-      const barrierStr = barrier.toString();
-      
-      if (barrierStr.startsWith('+') || barrierStr.startsWith('-')) {
-        barrierLevel = lastPrice + parseFloat(barrierStr);
+    const spot = lastPrice > 0 ? lastPrice : (candles[candles.length - 1]?.close || 0);
+    const barrierStr = barrier.toString().trim();
+    let barrierLevel: number;
+    let offsetLabel = '';
+
+    if (barrierStr.startsWith('+') || barrierStr.startsWith('-')) {
+      const parsedOffset = parseFloat(barrierStr);
+      if (isNaN(parsedOffset) || spot <= 0) {
+        removeBarrierOverlay();
+        return;
+      }
+      barrierLevel = spot + parsedOffset;
+      offsetLabel = barrierStr;
+    } else {
+      barrierLevel = parseFloat(barrierStr);
+    }
+
+    if (isNaN(barrierLevel) || barrierLevel <= 0) {
+      removeBarrierOverlay();
+      return;
+    }
+
+    currentBarrierLevelRef.current = barrierLevel;
+    const overlayPayload = {
+      name: 'barrier',
+      points: [{ value: barrierLevel }],
+      styles: {
+        line: {
+          color: '#f59e0b',
+          size: 2
+        }
+      },
+      extendData: {
+        editable: Boolean(barrierEditable && onBarrierChange),
+        offsetLabel,
+        dragging: false,
+      },
+      lock: true
+    };
+
+    if (barrierOverlayRef.current && chartRef.current.getOverlayById(barrierOverlayRef.current)) {
+      chartRef.current.overrideOverlay({
+        id: barrierOverlayRef.current,
+        ...overlayPayload,
+      });
+    } else {
+      const id = chartRef.current.createOverlay(overlayPayload);
+      barrierOverlayRef.current = id as string;
+    }
+  }, [barrier, lastPrice, candles, barrierEditable, onBarrierChange]);
+
+  // Handle dragging the Barrier line by hand (desktop mouse & mobile touch)
+  useEffect(() => {
+    const container = chartContainerRef.current;
+    if (!container || drawingMode || !barrierEditable || !onBarrierChange) return;
+    if (barrier === undefined || barrier === null || barrier === '') return;
+
+    let rafUpdateId: number | null = null;
+    let pendingOffsetStr: string | null = null;
+    let lastCommittedOffset: string | null = null;
+
+    const getBarrierPixelY = (): number | null => {
+      if (!chartRef.current || currentBarrierLevelRef.current === null) return null;
+      const px = chartRef.current.convertToPixel(
+        [{ value: currentBarrierLevelRef.current }],
+        { paneId: 'candle_pane' }
+      );
+      const firstPx = Array.isArray(px) ? px[0] : px;
+      return typeof firstPx?.y === 'number' && Number.isFinite(firstPx.y) ? firstPx.y : null;
+    };
+
+    const computePriceAtClientY = (clientY: number): number | null => {
+      if (!chartRef.current || !chartContainerRef.current) return null;
+      const rect = chartContainerRef.current.getBoundingClientRect();
+      const clampedY = Math.max(8, Math.min(rect.height - 8, clientY - rect.top));
+      const coord = chartRef.current.convertFromPixel(
+        [{ x: rect.width * 0.5, y: clampedY }],
+        { paneId: 'candle_pane' }
+      );
+      const firstCoord = Array.isArray(coord) ? coord[0] : coord;
+      if (typeof firstCoord?.value === 'number' && Number.isFinite(firstCoord.value) && firstCoord.value > 0) {
+        return firstCoord.value;
+      }
+      return null;
+    };
+
+    const updateBarrierFromDrag = (clientY: number, commitImmediate = false) => {
+      const price = computePriceAtClientY(clientY);
+      if (price === null || !chartRef.current) return;
+
+      const spot = getEffectiveSpot();
+      const decimals = getBarrierDecimals();
+      let formattedOffset = '';
+      if (spot > 0) {
+        const diff = price - spot;
+        const sign = diff >= 0 ? '+' : '';
+        formattedOffset = `${sign}${diff.toFixed(decimals)}`;
       } else {
-        barrierLevel = parseFloat(barrierStr);
+        formattedOffset = price.toFixed(decimals);
       }
 
-      if (!isNaN(barrierLevel) && barrierLevel > 0) {
-        const id = chartRef.current.createOverlay({
-          name: 'barrier',
-          points: [{ value: barrierLevel }],
-          styles: {
-            line: {
-              color: '#f59e0b',
-              size: 2
-            }
+      currentBarrierLevelRef.current = price;
+      lastCommittedOffset = formattedOffset;
+
+      if (barrierOverlayRef.current && chartRef.current.getOverlayById(barrierOverlayRef.current)) {
+        chartRef.current.overrideOverlay({
+          id: barrierOverlayRef.current,
+          points: [{ value: price }],
+          extendData: {
+            editable: true,
+            offsetLabel: formattedOffset,
+            dragging: true,
           },
-          lock: true
         });
-        barrierOverlayRef.current = id as string;
       }
-    }
-  }, [barrier, lastPrice]);
+
+      pendingOffsetStr = formattedOffset;
+      if (commitImmediate) {
+        if (rafUpdateId !== null) {
+          cancelAnimationFrame(rafUpdateId);
+          rafUpdateId = null;
+        }
+        onBarrierChangeRef.current?.(formattedOffset);
+      } else if (rafUpdateId === null) {
+        rafUpdateId = requestAnimationFrame(() => {
+          rafUpdateId = null;
+          if (pendingOffsetStr !== null) {
+            onBarrierChangeRef.current?.(pendingOffsetStr);
+          }
+        });
+      }
+    };
+
+    const finishDrag = (clientY?: number) => {
+      if (!isDraggingBarrierRef.current) return;
+      if (clientY !== undefined) {
+        updateBarrierFromDrag(clientY, true);
+      } else if (lastCommittedOffset !== null) {
+        onBarrierChangeRef.current?.(lastCommittedOffset);
+      }
+      isDraggingBarrierRef.current = false;
+      chartRef.current?.setScrollEnabled(true);
+      container.style.cursor = '';
+
+      if (barrierOverlayRef.current && chartRef.current?.getOverlayById(barrierOverlayRef.current)) {
+        chartRef.current.overrideOverlay({
+          id: barrierOverlayRef.current,
+          points: [{ value: currentBarrierLevelRef.current ?? 0 }],
+          extendData: {
+            editable: true,
+            offsetLabel: lastCommittedOffset || '',
+            dragging: false,
+          },
+        });
+      }
+    };
+
+    const isNearBarrier = (clientY: number, tolerancePx: number): boolean => {
+      const barrierY = getBarrierPixelY();
+      if (barrierY === null || !chartContainerRef.current) return false;
+      const rect = chartContainerRef.current.getBoundingClientRect();
+      const localY = clientY - rect.top;
+      return Math.abs(localY - barrierY) <= tolerancePx;
+    };
+
+    const onCaptureMouseDown = (e: MouseEvent) => {
+      if (e.button !== 0) return;
+      if (isNearBarrier(e.clientY, 16)) {
+        e.stopPropagation();
+        e.preventDefault();
+        isDraggingBarrierRef.current = true;
+        chartRef.current?.setScrollEnabled(false);
+        container.style.cursor = 'ns-resize';
+        updateBarrierFromDrag(e.clientY);
+      }
+    };
+
+    const onWindowMouseMove = (e: MouseEvent) => {
+      if (isDraggingBarrierRef.current) {
+        e.stopPropagation();
+        e.preventDefault();
+        updateBarrierFromDrag(e.clientY);
+        return;
+      }
+      if (!container.contains(e.target as Node)) return;
+      container.style.cursor = isNearBarrier(e.clientY, 14) ? 'ns-resize' : '';
+    };
+
+    const onWindowMouseUp = (e: MouseEvent) => {
+      if (isDraggingBarrierRef.current) {
+        e.stopPropagation();
+        finishDrag(e.clientY);
+      }
+    };
+
+    const onCaptureTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      const t = e.touches[0];
+      if (t && isNearBarrier(t.clientY, 22)) {
+        e.stopPropagation();
+        e.preventDefault();
+        isDraggingBarrierRef.current = true;
+        chartRef.current?.setScrollEnabled(false);
+        updateBarrierFromDrag(t.clientY);
+      }
+    };
+
+    const onWindowTouchMove = (e: TouchEvent) => {
+      if (!isDraggingBarrierRef.current) return;
+      if (e.touches.length !== 1) {
+        finishDrag();
+        return;
+      }
+      e.stopPropagation();
+      e.preventDefault();
+      const t = e.touches[0];
+      if (t) updateBarrierFromDrag(t.clientY);
+    };
+
+    const onWindowTouchEnd = (e: TouchEvent) => {
+      if (!isDraggingBarrierRef.current) return;
+      e.stopPropagation();
+      const t = e.changedTouches[0];
+      finishDrag(t?.clientY);
+    };
+
+    const onWindowBlur = () => finishDrag();
+
+    container.addEventListener('mousedown', onCaptureMouseDown, true);
+    window.addEventListener('mousemove', onWindowMouseMove, true);
+    window.addEventListener('mouseup', onWindowMouseUp, true);
+    container.addEventListener('touchstart', onCaptureTouchStart, { capture: true, passive: false });
+    window.addEventListener('touchmove', onWindowTouchMove, { capture: true, passive: false });
+    window.addEventListener('touchend', onWindowTouchEnd, true);
+    window.addEventListener('touchcancel', onWindowBlur, true);
+    window.addEventListener('blur', onWindowBlur);
+
+    return () => {
+      if (rafUpdateId !== null) cancelAnimationFrame(rafUpdateId);
+      container.removeEventListener('mousedown', onCaptureMouseDown, true);
+      window.removeEventListener('mousemove', onWindowMouseMove, true);
+      window.removeEventListener('mouseup', onWindowMouseUp, true);
+      container.removeEventListener('touchstart', onCaptureTouchStart, true);
+      window.removeEventListener('touchmove', onWindowTouchMove, true);
+      window.removeEventListener('touchend', onWindowTouchEnd, true);
+      window.removeEventListener('touchcancel', onWindowBlur, true);
+      window.removeEventListener('blur', onWindowBlur);
+      if (isDraggingBarrierRef.current) {
+        isDraggingBarrierRef.current = false;
+        chartRef.current?.setScrollEnabled(true);
+      }
+      container.style.cursor = '';
+    };
+  }, [drawingMode, barrierEditable, onBarrierChange, barrier, getEffectiveSpot, getBarrierDecimals]);
 
   // Handle Open Positions drawing
   useEffect(() => {
