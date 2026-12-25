@@ -1786,6 +1786,107 @@ async function startServer() {
     }
   });
 
+  // ============================================================================
+  // Configurable Cashier & Withdrawal Redirect URLs
+  // ============================================================================
+  const getDefaultCashierLinks = () => ({
+    depositUsdUrl: 'https://home.deriv.com/dashboard/deposit?from=home&depositSheet=1&returnTo=%2Fhome&currency=USD',
+    depositP2pUrl: 'https://dp2p.deriv.com/?operation=buy&lang=en&currency=USD',
+    depositCryptoUrl: 'https://home.deriv.com/dashboard/deposit?from=home&depositSheet=1&returnTo=%2Fhome&flow=crypto',
+    withdrawUsdUrl: 'https://home.deriv.com/dashboard/withdraw?from=home&returnTo=%2Fhome&currency=USD',
+    withdrawP2pUrl: 'https://dp2p.deriv.com/?operation=sell&lang=en&currency=USD',
+    withdrawCryptoUrl: 'https://home.deriv.com/dashboard/withdraw?from=home&returnTo=%2Fhome&flow=crypto',
+  });
+
+  app.get("/api/cashier-links", async (_req: express.Request, res: express.Response) => {
+    const defaults = getDefaultCashierLinks();
+    try {
+      const stored = await db.getCashierLinks();
+      res.json({
+        success: true,
+        depositUsdUrl: validateSafeNavigationUrl(stored?.depositUsdUrl) || defaults.depositUsdUrl,
+        depositP2pUrl: validateSafeNavigationUrl(stored?.depositP2pUrl) || defaults.depositP2pUrl,
+        depositCryptoUrl: validateSafeNavigationUrl(stored?.depositCryptoUrl) || defaults.depositCryptoUrl,
+        withdrawUsdUrl: validateSafeNavigationUrl(stored?.withdrawUsdUrl) || defaults.withdrawUsdUrl,
+        withdrawP2pUrl: validateSafeNavigationUrl(stored?.withdrawP2pUrl) || defaults.withdrawP2pUrl,
+        withdrawCryptoUrl: validateSafeNavigationUrl(stored?.withdrawCryptoUrl) || defaults.withdrawCryptoUrl,
+        updatedAt: stored?.updatedAt || null,
+        updatedBy: stored?.updatedBy || null,
+      });
+    } catch {
+      res.json({
+        success: true,
+        ...defaults,
+        updatedAt: null,
+        updatedBy: null,
+      });
+    }
+  });
+
+  app.put("/api/admin/cashier-links", requireAdminAuth, async (req: express.Request, res: express.Response) => {
+    const body = req.body || {};
+    const defaults = getDefaultCashierLinks();
+
+    const pickUrl = (val: unknown, fallback: string) =>
+      typeof val === 'string' && val.trim() ? val.trim() : fallback;
+
+    const raw = {
+      depositUsdUrl: pickUrl(body.depositUsdUrl, defaults.depositUsdUrl),
+      depositP2pUrl: pickUrl(body.depositP2pUrl, defaults.depositP2pUrl),
+      depositCryptoUrl: pickUrl(body.depositCryptoUrl, defaults.depositCryptoUrl),
+      withdrawUsdUrl: pickUrl(body.withdrawUsdUrl, defaults.withdrawUsdUrl),
+      withdrawP2pUrl: pickUrl(body.withdrawP2pUrl, defaults.withdrawP2pUrl),
+      withdrawCryptoUrl: pickUrl(body.withdrawCryptoUrl, defaults.withdrawCryptoUrl),
+    };
+
+    const safe = {
+      depositUsdUrl: validateSafeNavigationUrl(raw.depositUsdUrl),
+      depositP2pUrl: validateSafeNavigationUrl(raw.depositP2pUrl),
+      depositCryptoUrl: validateSafeNavigationUrl(raw.depositCryptoUrl),
+      withdrawUsdUrl: validateSafeNavigationUrl(raw.withdrawUsdUrl),
+      withdrawP2pUrl: validateSafeNavigationUrl(raw.withdrawP2pUrl),
+      withdrawCryptoUrl: validateSafeNavigationUrl(raw.withdrawCryptoUrl),
+    };
+
+    const labels: Array<[keyof typeof safe, string]> = [
+      ['depositUsdUrl', 'Deposit USD URL'],
+      ['depositP2pUrl', 'P2P Deposit (Buy) URL'],
+      ['depositCryptoUrl', 'Deposit Crypto URL'],
+      ['withdrawUsdUrl', 'Withdraw USD URL'],
+      ['withdrawP2pUrl', 'P2P Withdraw (Sell) URL'],
+      ['withdrawCryptoUrl', 'Withdraw Crypto URL'],
+    ];
+
+    for (const [key, label] of labels) {
+      const candidate = safe[key];
+      if (!candidate || !candidate.startsWith('https://')) {
+        return res.status(400).json({
+          success: false,
+          error: `${label} must be a valid https:// URL.`,
+        });
+      }
+    }
+
+    try {
+      const adminUser = (req as express.Request & { adminUser?: string }).adminUser || 'admin';
+      const saved = await db.setCashierLinks({
+        depositUsdUrl: safe.depositUsdUrl!,
+        depositP2pUrl: safe.depositP2pUrl!,
+        depositCryptoUrl: safe.depositCryptoUrl!,
+        withdrawUsdUrl: safe.withdrawUsdUrl!,
+        withdrawP2pUrl: safe.withdrawP2pUrl!,
+        withdrawCryptoUrl: safe.withdrawCryptoUrl!,
+        updatedBy: adminUser,
+      });
+      return res.json({ success: true, ...saved });
+    } catch (err: unknown) {
+      return res.status(500).json({
+        success: false,
+        error: err instanceof Error ? err.message : 'Failed to save Cashier & Withdrawal URLs',
+      });
+    }
+  });
+
   // Legacy welcome endpoint kept harmless for older client calls
   app.post("/api/send-welcome-message", (_req: express.Request, res: express.Response) => {
     res.json({ success: true });

@@ -19,7 +19,7 @@ services:
         sync: false
         description: "Your Deriv OAuth Client ID"
       - key: VITE_DERIV_SCOPE
-        value: "trade account_manage"
+        value: "trade account_manage payment"
       - key: VITE_REDIRECT_URI
         value: "https://bynex-trader-i2we.onrender.com/callback"
       - key: VITE_DERIV_AFFILIATE_ID

@@ -27,6 +27,7 @@ import {
 import { format } from 'date-fns';
 import { PartnerVerificationPanel } from './PartnerVerificationPanel';
 import { getWithdrawMethodLabel, isRecommendedWithdrawMethod } from '../src/data/withdrawMethods';
+import { DEFAULT_CASHIER_LINKS } from '../src/services/derivApiService';
 
 interface AdminAuthStatus {
   envConfigured: boolean;
@@ -188,7 +189,7 @@ interface PushSubscriberItem {
   lastSeenAt: string;
 }
 
-type AdminTab = 'referrals' | 'withdrawals' | 'emails' | 'push' | 'partners' | 'kyc';
+type AdminTab = 'referrals' | 'withdrawals' | 'emails' | 'push' | 'partners' | 'kyc' | 'cashier';
 
 export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExitToApp }) => {
   // Token kept strictly in React memory (never persisted to localStorage)
@@ -263,6 +264,16 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
   const [kycLinksUpdatedInfo, setKycLinksUpdatedInfo] = useState<{ updatedAt?: string | null; updatedBy?: string | null }>({});
   const [savingKycLinks, setSavingKycLinks] = useState(false);
 
+  // Configurable Cashier & Withdrawal Redirect URLs
+  const [cashierDepositUsdInput, setCashierDepositUsdInput] = useState(DEFAULT_CASHIER_LINKS.depositUsdUrl);
+  const [cashierDepositP2pInput, setCashierDepositP2pInput] = useState(DEFAULT_CASHIER_LINKS.depositP2pUrl);
+  const [cashierDepositCryptoInput, setCashierDepositCryptoInput] = useState(DEFAULT_CASHIER_LINKS.depositCryptoUrl);
+  const [cashierWithdrawUsdInput, setCashierWithdrawUsdInput] = useState(DEFAULT_CASHIER_LINKS.withdrawUsdUrl);
+  const [cashierWithdrawP2pInput, setCashierWithdrawP2pInput] = useState(DEFAULT_CASHIER_LINKS.withdrawP2pUrl);
+  const [cashierWithdrawCryptoInput, setCashierWithdrawCryptoInput] = useState(DEFAULT_CASHIER_LINKS.withdrawCryptoUrl);
+  const [cashierLinksUpdatedInfo, setCashierLinksUpdatedInfo] = useState<{ updatedAt?: string | null; updatedBy?: string | null }>({});
+  const [savingCashierLinks, setSavingCashierLinks] = useState(false);
+
   const loadAuthStatus = useCallback(async () => {
     setAuthLoading(true);
     try {
@@ -292,13 +303,14 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
     if (!adminToken) return;
     setIsLoadingData(true);
     try {
-      const [refRes, wdRes, subRes, notifRes, kycRes, pushSubRes] = await Promise.all([
+      const [refRes, wdRes, subRes, notifRes, kycRes, pushSubRes, cashierRes] = await Promise.all([
         fetch(`/api/admin/referrals?t=${Date.now()}`, { headers: authHeaders() }),
         fetch(`/api/admin/withdrawals?t=${Date.now()}`, { headers: authHeaders() }),
         fetch(`/api/admin/subscribers?t=${Date.now()}`, { headers: authHeaders() }),
         fetch(`/api/notifications?includeAll=1&t=${Date.now()}`),
         fetch(`/api/kyc-links?t=${Date.now()}`),
         fetch(`/api/admin/push-subscribers?t=${Date.now()}`, { headers: authHeaders() }),
+        fetch(`/api/cashier-links?t=${Date.now()}`),
       ]);
 
       if (refRes.status === 401) {
@@ -308,13 +320,14 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
         return;
       }
 
-      const [refData, wdData, subData, notifData, kycData, pushSubData] = await Promise.all([
+      const [refData, wdData, subData, notifData, kycData, pushSubData, cashierData] = await Promise.all([
         refRes.json(),
         wdRes.json(),
         subRes.json(),
         notifRes.json(),
         kycRes.json().catch(() => null),
         pushSubRes.json().catch(() => null),
+        cashierRes.json().catch(() => null),
       ]);
 
       if (refData?.success) setSummary(refData);
@@ -334,6 +347,15 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
         if (kycData.poiUrl) setKycPoiUrlInput(kycData.poiUrl);
         if (kycData.poaUrl) setKycPoaUrlInput(kycData.poaUrl);
         setKycLinksUpdatedInfo({ updatedAt: kycData.updatedAt || null, updatedBy: kycData.updatedBy || null });
+      }
+      if (cashierData?.success) {
+        if (cashierData.depositUsdUrl) setCashierDepositUsdInput(cashierData.depositUsdUrl);
+        if (cashierData.depositP2pUrl) setCashierDepositP2pInput(cashierData.depositP2pUrl);
+        if (cashierData.depositCryptoUrl) setCashierDepositCryptoInput(cashierData.depositCryptoUrl);
+        if (cashierData.withdrawUsdUrl) setCashierWithdrawUsdInput(cashierData.withdrawUsdUrl);
+        if (cashierData.withdrawP2pUrl) setCashierWithdrawP2pInput(cashierData.withdrawP2pUrl);
+        if (cashierData.withdrawCryptoUrl) setCashierWithdrawCryptoInput(cashierData.withdrawCryptoUrl);
+        setCashierLinksUpdatedInfo({ updatedAt: cashierData.updatedAt || null, updatedBy: cashierData.updatedBy || null });
       }
       if (pushSubData?.success) {
         setPushSubscribers(Array.isArray(pushSubData.pushSubscribers) ? pushSubData.pushSubscribers : []);
@@ -725,6 +747,52 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
     setKycPoaUrlInput('https://app.deriv.com/account/proof-of-address');
   };
 
+  const handleSaveCashierLinks = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingCashierLinks(true);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/admin/cashier-links', {
+        method: 'PUT',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          depositUsdUrl: cashierDepositUsdInput.trim(),
+          depositP2pUrl: cashierDepositP2pInput.trim(),
+          depositCryptoUrl: cashierDepositCryptoInput.trim(),
+          withdrawUsdUrl: cashierWithdrawUsdInput.trim(),
+          withdrawP2pUrl: cashierWithdrawP2pInput.trim(),
+          withdrawCryptoUrl: cashierWithdrawCryptoInput.trim(),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Failed to save Cashier & Withdrawal URLs');
+      }
+      setCashierDepositUsdInput(json.depositUsdUrl);
+      setCashierDepositP2pInput(json.depositP2pUrl);
+      setCashierDepositCryptoInput(json.depositCryptoUrl);
+      setCashierWithdrawUsdInput(json.withdrawUsdUrl);
+      setCashierWithdrawP2pInput(json.withdrawP2pUrl);
+      setCashierWithdrawCryptoInput(json.withdrawCryptoUrl);
+      setCashierLinksUpdatedInfo({ updatedAt: json.updatedAt, updatedBy: json.updatedBy });
+      window.dispatchEvent(new Event('CASHIER_LINKS_UPDATED'));
+      setNotice({ type: 'ok', text: 'Cashier Deposit & Withdrawal redirect URLs updated for all users!' });
+    } catch (err: unknown) {
+      setNotice({ type: 'err', text: err instanceof Error ? err.message : 'Failed to update Cashier URLs' });
+    } finally {
+      setSavingCashierLinks(false);
+    }
+  };
+
+  const handleResetDefaultCashierLinks = () => {
+    setCashierDepositUsdInput(DEFAULT_CASHIER_LINKS.depositUsdUrl);
+    setCashierDepositP2pInput(DEFAULT_CASHIER_LINKS.depositP2pUrl);
+    setCashierDepositCryptoInput(DEFAULT_CASHIER_LINKS.depositCryptoUrl);
+    setCashierWithdrawUsdInput(DEFAULT_CASHIER_LINKS.withdrawUsdUrl);
+    setCashierWithdrawP2pInput(DEFAULT_CASHIER_LINKS.withdrawP2pUrl);
+    setCashierWithdrawCryptoInput(DEFAULT_CASHIER_LINKS.withdrawCryptoUrl);
+  };
+
   // ============================================================================
   // Login Gate (/admintrader)
   // ============================================================================
@@ -965,6 +1033,7 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
             { id: 'emails' as const, label: `Emails & Subscribers (${subscribers.length})`, icon: Mail },
             { id: 'push' as const, label: 'Push Notifications', icon: Bell },
             { id: 'kyc' as const, label: 'KYC Links (POI / POA)', icon: ShieldCheck },
+            { id: 'cashier' as const, label: 'Cashier & Withdraw URLs', icon: ExternalLink },
             { id: 'partners' as const, label: 'Deriv Partner API', icon: TrendingUp },
           ].map((tab) => {
             const Icon = tab.icon;
@@ -2131,6 +2200,156 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
             >
               {savingKycLinks ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
               <span>{savingKycLinks ? 'Saving KYC Links...' : 'Save KYC Verification Links'}</span>
+            </button>
+          </form>
+        )}
+
+        {/* TAB 7: CASHIER & WITHDRAWAL REDIRECT URLS */}
+        {activeTab === 'cashier' && (
+          <form onSubmit={handleSaveCashierLinks} className="bg-[#111722] border border-white/10 rounded-2xl p-5 sm:p-6 space-y-6 max-w-3xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-black uppercase text-white flex items-center gap-2">
+                  <ExternalLink className="w-4 h-4 text-emerald-400" />
+                  Cashier Deposit &amp; Withdrawal Redirect URLs
+                </h2>
+                <p className="text-xs text-gray-400 mt-1">
+                  Customize the exact destination URLs opened when users click Deposit USD, P2P, Deposit Crypto, Withdraw USD, P2P Cash Out, or Withdraw Crypto in the Cashier.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleResetDefaultCashierLinks}
+                className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] font-bold uppercase text-gray-300 shrink-0"
+              >
+                Reset Defaults
+              </button>
+            </div>
+
+            {/* Deposit Redirect URLs */}
+            <div className="bg-[#090d14] border border-emerald-500/20 rounded-2xl p-4 space-y-4">
+              <p className="text-[11px] font-black uppercase tracking-wider text-emerald-400">
+                Deposit Redirect URLs
+              </p>
+
+              {[
+                {
+                  label: 'Deposit USD URL',
+                  value: cashierDepositUsdInput,
+                  onChange: setCashierDepositUsdInput,
+                  placeholder: DEFAULT_CASHIER_LINKS.depositUsdUrl,
+                },
+                {
+                  label: 'P2P Exchange (Deposit / Buy) URL',
+                  value: cashierDepositP2pInput,
+                  onChange: setCashierDepositP2pInput,
+                  placeholder: DEFAULT_CASHIER_LINKS.depositP2pUrl,
+                },
+                {
+                  label: 'Deposit Crypto URL',
+                  value: cashierDepositCryptoInput,
+                  onChange: setCashierDepositCryptoInput,
+                  placeholder: DEFAULT_CASHIER_LINKS.depositCryptoUrl,
+                },
+              ].map((field) => (
+                <div key={field.label}>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-[10px] font-black uppercase tracking-wider text-gray-400">
+                      {field.label}
+                    </label>
+                    {field.value.startsWith('https://') && (
+                      <a
+                        href={field.value}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[10px] font-bold text-emerald-400 hover:underline flex items-center gap-1"
+                      >
+                        <span>Test Link</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                  <input
+                    type="url"
+                    required
+                    value={field.value}
+                    onChange={(e) => field.onChange(e.target.value)}
+                    placeholder={field.placeholder}
+                    className="w-full bg-[#111722] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white font-mono outline-none focus:border-emerald-500/60"
+                  />
+                </div>
+              ))}
+            </div>
+
+            {/* Withdrawal Redirect URLs */}
+            <div className="bg-[#090d14] border border-rose-500/20 rounded-2xl p-4 space-y-4">
+              <p className="text-[11px] font-black uppercase tracking-wider text-rose-400">
+                Withdrawal Redirect URLs
+              </p>
+
+              {[
+                {
+                  label: 'Withdraw USD URL',
+                  value: cashierWithdrawUsdInput,
+                  onChange: setCashierWithdrawUsdInput,
+                  placeholder: DEFAULT_CASHIER_LINKS.withdrawUsdUrl,
+                },
+                {
+                  label: 'P2P Cash Out (Withdraw / Sell) URL',
+                  value: cashierWithdrawP2pInput,
+                  onChange: setCashierWithdrawP2pInput,
+                  placeholder: DEFAULT_CASHIER_LINKS.withdrawP2pUrl,
+                },
+                {
+                  label: 'Withdraw Crypto URL',
+                  value: cashierWithdrawCryptoInput,
+                  onChange: setCashierWithdrawCryptoInput,
+                  placeholder: DEFAULT_CASHIER_LINKS.withdrawCryptoUrl,
+                },
+              ].map((field) => (
+                <div key={field.label}>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-[10px] font-black uppercase tracking-wider text-gray-400">
+                      {field.label}
+                    </label>
+                    {field.value.startsWith('https://') && (
+                      <a
+                        href={field.value}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[10px] font-bold text-rose-400 hover:underline flex items-center gap-1"
+                      >
+                        <span>Test Link</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                  <input
+                    type="url"
+                    required
+                    value={field.value}
+                    onChange={(e) => field.onChange(e.target.value)}
+                    placeholder={field.placeholder}
+                    className="w-full bg-[#111722] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white font-mono outline-none focus:border-rose-500/60"
+                  />
+                </div>
+              ))}
+            </div>
+
+            {cashierLinksUpdatedInfo.updatedAt && (
+              <p className="text-[11px] text-gray-500 font-mono">
+                Last saved {format(new Date(cashierLinksUpdatedInfo.updatedAt), 'MMM dd, yyyy HH:mm')}
+                {cashierLinksUpdatedInfo.updatedBy ? ` by ${cashierLinksUpdatedInfo.updatedBy}` : ''}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={savingCashierLinks}
+              className="px-6 py-3 bg-red-600 hover:bg-red-500 disabled:opacity-60 rounded-xl text-xs font-black uppercase tracking-wider text-white flex items-center justify-center gap-2"
+            >
+              {savingCashierLinks ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+              <span>{savingCashierLinks ? 'Saving Cashier URLs...' : 'Save Cashier & Withdrawal URLs'}</span>
             </button>
           </form>
         )}

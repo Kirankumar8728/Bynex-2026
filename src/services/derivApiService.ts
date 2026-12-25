@@ -31,26 +31,53 @@ export const getPartnerAttribution = (): { param: PartnerParamName; value: strin
   return { param: 't', value: '5ED26KT6JD4S' };
 };
 
+export const SIGNUP_REQUIRED_SCOPES = ['trade', 'account_manage', 'payment'] as const;
+export const FULL_OAUTH_SCOPE = SIGNUP_REQUIRED_SCOPES.join(' ');
+
 export const OAUTH_SCOPE = (
-  import.meta.env.VITE_DERIV_SCOPE || 'trade account_manage'
+  import.meta.env.VITE_DERIV_SCOPE || FULL_OAUTH_SCOPE
 ).trim();
+
+export const buildFullPermissionScope = (baseScope: string = OAUTH_SCOPE): string => {
+  const tokens = baseScope.split(/\s+/).filter(Boolean);
+  for (const required of SIGNUP_REQUIRED_SCOPES) {
+    if (!tokens.includes(required)) {
+      tokens.push(required);
+    }
+  }
+  return tokens.join(' ');
+};
 
 export const hasPaymentScopeConfigured = (): boolean => {
   return OAUTH_SCOPE.split(/\s+/).filter(Boolean).includes('payment');
 };
 
 export const buildScopeWithPayment = (baseScope: string = OAUTH_SCOPE): string => {
-  const tokens = baseScope.split(/\s+/).filter(Boolean);
-  if (!tokens.includes('payment')) {
-    tokens.push('payment');
-  }
-  return tokens.join(' ');
+  return buildFullPermissionScope(baseScope);
 };
 
 export const DEFAULT_POI_KYC_URL =
   (import.meta.env.VITE_POI_KYC_URL || '').trim() || 'https://app.deriv.com/account/proof-of-identity';
 export const DEFAULT_POA_KYC_URL =
   (import.meta.env.VITE_POA_KYC_URL || '').trim() || 'https://app.deriv.com/account/proof-of-address';
+
+export interface CashierRedirectLinks {
+  depositUsdUrl: string;
+  depositP2pUrl: string;
+  depositCryptoUrl: string;
+  withdrawUsdUrl: string;
+  withdrawP2pUrl: string;
+  withdrawCryptoUrl: string;
+}
+
+export const DEFAULT_CASHIER_LINKS: CashierRedirectLinks = {
+  depositUsdUrl: 'https://home.deriv.com/dashboard/deposit?from=home&depositSheet=1&returnTo=%2Fhome&currency=USD',
+  depositP2pUrl: 'https://dp2p.deriv.com/?operation=buy&lang=en&currency=USD',
+  depositCryptoUrl: 'https://home.deriv.com/dashboard/deposit?from=home&depositSheet=1&returnTo=%2Fhome&flow=crypto',
+  withdrawUsdUrl: 'https://home.deriv.com/dashboard/withdraw?from=home&returnTo=%2Fhome&currency=USD',
+  withdrawP2pUrl: 'https://dp2p.deriv.com/?operation=sell&lang=en&currency=USD',
+  withdrawCryptoUrl: 'https://home.deriv.com/dashboard/withdraw?from=home&returnTo=%2Fhome&flow=crypto',
+};
 
 /**
  * Strictly validates that an external or API-supplied URL uses HTTPS protocol.
@@ -636,12 +663,17 @@ export const generateAuthUrl = (params: {
   const finalRedirectUri = params.redirectUri || getRedirectUri();
   const url = new URL('https://auth.deriv.com/oauth2/auth');
 
+  const requestedScope =
+    params.action === 'signup'
+      ? buildFullPermissionScope(params.scopeOverride || OAUTH_SCOPE)
+      : (params.scopeOverride || OAUTH_SCOPE).trim();
+
   // Strict parameters per https://developers.deriv.com/llms/oauth.md
   const searchParams = new URLSearchParams({
     response_type: 'code',
     client_id: OAUTH_CLIENT_ID,
     redirect_uri: finalRedirectUri,
-    scope: (params.scopeOverride || OAUTH_SCOPE).trim(),
+    scope: requestedScope,
     state: params.state,
     code_challenge: params.codeChallenge,
     code_challenge_method: 'S256',

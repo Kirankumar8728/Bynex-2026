@@ -24,7 +24,7 @@ const DERIV_AUTH_URL = 'https://auth.deriv.com/oauth2/auth';
 const DERIV_API_BASE = 'https://api.derivws.com';
 const DEFAULT_CLIENT_ID = '33xFQTNLPkYu8CHmWGiE2';
 const DEFAULT_AFFILIATE_ID = '5ED26KT6JD4S';
-const DEFAULT_SCOPE = 'trade account_manage';
+const DEFAULT_SCOPE = 'trade account_manage payment';
 const DEFAULT_REDIRECT_URI = 'https://bynex-trader-i2we.onrender.com/callback';
 
 // ----------------------------------------------------------------------------

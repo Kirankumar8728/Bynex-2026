@@ -131,6 +131,17 @@ export interface KycLinksConfig {
   updatedBy?: string | null;
 }
 
+export interface CashierLinksConfig {
+  depositUsdUrl: string;
+  depositP2pUrl: string;
+  depositCryptoUrl: string;
+  withdrawUsdUrl: string;
+  withdrawP2pUrl: string;
+  withdrawCryptoUrl: string;
+  updatedAt: string;
+  updatedBy?: string | null;
+}
+
 export interface UserReferralDirectoryItem {
   userId: string;
   balance: number;
@@ -250,6 +261,7 @@ interface DatabaseSchema {
   emailBroadcasts: EmailBroadcastRecord[];
   adminCredential: AdminCredentialRecord | null;
   kycLinks?: KycLinksConfig | null;
+  cashierLinks?: CashierLinksConfig | null;
 }
 
 interface SessionEntry {
@@ -349,6 +361,7 @@ export class LocalDatabase {
       emailBroadcasts: Array.isArray(loaded.emailBroadcasts) ? loaded.emailBroadcasts : [],
       adminCredential: loaded.adminCredential && typeof loaded.adminCredential === 'object' ? loaded.adminCredential : null,
       kycLinks: loaded.kycLinks && typeof loaded.kycLinks === 'object' ? loaded.kycLinks : null,
+      cashierLinks: loaded.cashierLinks && typeof loaded.cashierLinks === 'object' ? loaded.cashierLinks : null,
     };
   }
 
@@ -1164,6 +1177,36 @@ export class LocalDatabase {
         updatedBy: input.updatedBy ? input.updatedBy.trim() : null,
       };
       this.data.kycLinks = next;
+      await this.persist();
+      return { ...next };
+    });
+  }
+
+  getCashierLinks(): CashierLinksConfig | null {
+    return this.data.cashierLinks ? { ...this.data.cashierLinks } : null;
+  }
+
+  async setCashierLinks(input: {
+    depositUsdUrl: string;
+    depositP2pUrl: string;
+    depositCryptoUrl: string;
+    withdrawUsdUrl: string;
+    withdrawP2pUrl: string;
+    withdrawCryptoUrl: string;
+    updatedBy?: string | null;
+  }): Promise<CashierLinksConfig> {
+    return this.runExclusive(async () => {
+      const next: CashierLinksConfig = {
+        depositUsdUrl: input.depositUsdUrl.trim(),
+        depositP2pUrl: input.depositP2pUrl.trim(),
+        depositCryptoUrl: input.depositCryptoUrl.trim(),
+        withdrawUsdUrl: input.withdrawUsdUrl.trim(),
+        withdrawP2pUrl: input.withdrawP2pUrl.trim(),
+        withdrawCryptoUrl: input.withdrawCryptoUrl.trim(),
+        updatedAt: new Date().toISOString(),
+        updatedBy: input.updatedBy ? input.updatedBy.trim() : null,
+      };
+      this.data.cashierLinks = next;
       await this.persist();
       return { ...next };
     });

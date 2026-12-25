@@ -25,6 +25,8 @@ import {
   PaymentAgent,
   DEFAULT_POI_KYC_URL,
   DEFAULT_POA_KYC_URL,
+  CashierRedirectLinks,
+  DEFAULT_CASHIER_LINKS,
   isDemoAccount,
 } from '../src/services/derivApiService';
 import {
@@ -106,6 +108,7 @@ const useProvideDeriv = () => {
     poiUrl: DEFAULT_POI_KYC_URL,
     poaUrl: DEFAULT_POA_KYC_URL,
   });
+  const [cashierLinks, setCashierLinks] = useState<CashierRedirectLinks>(DEFAULT_CASHIER_LINKS);
   const [availableCurrencies, setAvailableCurrencies] = useState<string[]>([
     'USD', 'EUR', 'GBP', 'AUD', 'BTC', 'ETH', 'LTC', 'eUSDT', 'tUSDT', 'USDC', 'XRP'
   ]);
@@ -1360,8 +1363,11 @@ const useProvideDeriv = () => {
 
   const signup = useCallback(async () => {
     try {
-      const { initiateOAuthFlow } = await import('../src/services/authService');
-      await initiateOAuthFlow('signup');
+      const [{ initiateOAuthFlow }, { buildFullPermissionScope }] = await Promise.all([
+        import('../src/services/authService'),
+        import('../src/services/derivApiService'),
+      ]);
+      await initiateOAuthFlow('signup', buildFullPermissionScope());
     } catch (err: any) {
       setError('Could not initialize signup. Please check your browser security settings.');
     }
@@ -1742,6 +1748,35 @@ const useProvideDeriv = () => {
     window.addEventListener('KYC_LINKS_UPDATED', onUpdated);
     return () => window.removeEventListener('KYC_LINKS_UPDATED', onUpdated);
   }, [refreshKycLinks]);
+
+  const refreshCashierLinks = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/cashier-links?t=${Date.now()}`, {
+        headers: { 'Cache-Control': 'no-cache' },
+      });
+      if (!res.ok) return;
+      const json = await res.json();
+      setCashierLinks({
+        depositUsdUrl: validateSafeHttpsUrl(json?.depositUsdUrl) || DEFAULT_CASHIER_LINKS.depositUsdUrl,
+        depositP2pUrl: validateSafeHttpsUrl(json?.depositP2pUrl) || DEFAULT_CASHIER_LINKS.depositP2pUrl,
+        depositCryptoUrl: validateSafeHttpsUrl(json?.depositCryptoUrl) || DEFAULT_CASHIER_LINKS.depositCryptoUrl,
+        withdrawUsdUrl: validateSafeHttpsUrl(json?.withdrawUsdUrl) || DEFAULT_CASHIER_LINKS.withdrawUsdUrl,
+        withdrawP2pUrl: validateSafeHttpsUrl(json?.withdrawP2pUrl) || DEFAULT_CASHIER_LINKS.withdrawP2pUrl,
+        withdrawCryptoUrl: validateSafeHttpsUrl(json?.withdrawCryptoUrl) || DEFAULT_CASHIER_LINKS.withdrawCryptoUrl,
+      });
+    } catch {
+      // keep existing fallback URLs
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshCashierLinks();
+    const onUpdated = () => {
+      void refreshCashierLinks();
+    };
+    window.addEventListener('CASHIER_LINKS_UPDATED', onUpdated);
+    return () => window.removeEventListener('CASHIER_LINKS_UPDATED', onUpdated);
+  }, [refreshCashierLinks]);
 
   const fetchRealAccountStatus = useCallback(async (force: boolean = false) => {
     const token = getInMemoryToken().accessToken;
@@ -2444,6 +2479,8 @@ const useProvideDeriv = () => {
     realKycAuthStatus,
     kycLinks,
     refreshKycLinks,
+    cashierLinks,
+    refreshCashierLinks,
     accountSettings,
     residenceList,
     isKycLoading,

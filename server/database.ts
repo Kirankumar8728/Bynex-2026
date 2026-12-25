@@ -4,6 +4,7 @@ import {
   AdminCredentialRecord,
   BalanceRecord,
   buildUserReferralDirectory,
+  CashierLinksConfig,
   EmailBroadcastRecord,
   EmailSubscriberRecord,
   KycLinksConfig,
@@ -1637,6 +1638,85 @@ export class UnifiedDatabase {
     } catch (err) {
       this.fallbackToLocal(err);
       return this.localDb.setKycLinks(input);
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Custom Cashier & Withdrawal Redirect URLs
+  // --------------------------------------------------------------------------
+
+  async getCashierLinks(): Promise<CashierLinksConfig | null> {
+    if (this.engine !== 'mysql' || !this.pool) {
+      return this.localDb.getCashierLinks();
+    }
+    try {
+      const [rows] = await this.pool.execute<RowDataPacket[]>(
+        'SELECT setting_value, updated_at FROM app_settings WHERE setting_key = ? LIMIT 1',
+        ['cashier_links']
+      );
+      if (rows.length === 0) return null;
+      const parsed = JSON.parse(String(rows[0].setting_value || '{}')) as Partial<CashierLinksConfig>;
+      if (
+        !parsed.depositUsdUrl &&
+        !parsed.depositP2pUrl &&
+        !parsed.depositCryptoUrl &&
+        !parsed.withdrawUsdUrl &&
+        !parsed.withdrawP2pUrl &&
+        !parsed.withdrawCryptoUrl
+      ) {
+        return null;
+      }
+      return {
+        depositUsdUrl: String(parsed.depositUsdUrl || ''),
+        depositP2pUrl: String(parsed.depositP2pUrl || ''),
+        depositCryptoUrl: String(parsed.depositCryptoUrl || ''),
+        withdrawUsdUrl: String(parsed.withdrawUsdUrl || ''),
+        withdrawP2pUrl: String(parsed.withdrawP2pUrl || ''),
+        withdrawCryptoUrl: String(parsed.withdrawCryptoUrl || ''),
+        updatedAt: String(rows[0].updated_at || parsed.updatedAt || ''),
+        updatedBy: parsed.updatedBy ? String(parsed.updatedBy) : null,
+      };
+    } catch (err) {
+      this.fallbackToLocal(err);
+      return this.localDb.getCashierLinks();
+    }
+  }
+
+  async setCashierLinks(input: {
+    depositUsdUrl: string;
+    depositP2pUrl: string;
+    depositCryptoUrl: string;
+    withdrawUsdUrl: string;
+    withdrawP2pUrl: string;
+    withdrawCryptoUrl: string;
+    updatedBy?: string | null;
+  }): Promise<CashierLinksConfig> {
+    if (this.engine !== 'mysql' || !this.pool) {
+      return this.localDb.setCashierLinks(input);
+    }
+    const next: CashierLinksConfig = {
+      depositUsdUrl: input.depositUsdUrl.trim(),
+      depositP2pUrl: input.depositP2pUrl.trim(),
+      depositCryptoUrl: input.depositCryptoUrl.trim(),
+      withdrawUsdUrl: input.withdrawUsdUrl.trim(),
+      withdrawP2pUrl: input.withdrawP2pUrl.trim(),
+      withdrawCryptoUrl: input.withdrawCryptoUrl.trim(),
+      updatedAt: new Date().toISOString(),
+      updatedBy: input.updatedBy ? input.updatedBy.trim() : null,
+    };
+    try {
+      await this.pool.execute(
+        `INSERT INTO app_settings (setting_key, setting_value, updated_at)
+         VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           setting_value = VALUES(setting_value),
+           updated_at = VALUES(updated_at)`,
+        ['cashier_links', JSON.stringify(next), next.updatedAt]
+      );
+      return next;
+    } catch (err) {
+      this.fallbackToLocal(err);
+      return this.localDb.setCashierLinks(input);
     }
   }
 }

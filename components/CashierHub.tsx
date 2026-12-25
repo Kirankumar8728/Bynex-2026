@@ -24,7 +24,7 @@ import {
 import { DerivAccount, StatementTransaction } from '../types';
 import { getCurrencyConfig } from '../constants';
 import { useDeriv } from '../hooks/useDeriv';
-import { validateSafeHttpsUrl, PaymentAgent, hasPaymentScopeConfigured } from '../src/services/derivApiService';
+import { validateSafeHttpsUrl, PaymentAgent, hasPaymentScopeConfigured, DEFAULT_CASHIER_LINKS } from '../src/services/derivApiService';
 import { DerivWalletsView } from './DerivWalletsView';
 
 interface CashierHubProps {
@@ -88,7 +88,8 @@ export const CashierHub: React.FC<CashierHubProps> = ({
     fetchTransferAccounts,
     executeInternalTransfer,
     executePaymentAgentWithdraw,
-    clearTransferStatus
+    clearTransferStatus,
+    cashierLinks
   } = useDeriv();
 
   const [activeTab, setActiveTab] = useState<'deposit' | 'withdraw' | 'transfers' | 'wallets' | 'transactions'>('deposit');
@@ -239,19 +240,21 @@ export const CashierHub: React.FC<CashierHubProps> = ({
       id: 'deposit_usd',
       title: `Deposit ${activeCurrency}`,
       tag: 'Cards, Bank Wire & E-Wallets',
-      description: 'Generate an authenticated Deriv Cashier session for Visa, Mastercard, Skrill, Neteller, or bank transfers.',
-      url: `https://home.deriv.com/dashboard/deposit?from=portfolio&currency=${encodeURIComponent(activeCurrency)}`,
+      description: 'Open official Deriv USD & multi-method cashier for Visa, Mastercard, Skrill, Neteller, or bank transfers.',
+      url: validateSafeHttpsUrl(cashierLinks.depositUsdUrl) || DEFAULT_CASHIER_LINKS.depositUsdUrl,
+      redirectDirect: true,
       icon: CreditCard,
       textColor: 'text-emerald-400',
-      badge: 'DIRECT API',
+      badge: 'DIRECT REDIRECT',
       gradient: 'from-emerald-950/80 via-[#141922] to-emerald-900/40 border-emerald-500/40 hover:border-emerald-500/80'
     },
     {
       id: 'p2p_buy',
       title: 'P2P Exchange',
       tag: 'Peer-to-Peer Market',
-      description: 'Buy funds directly from local verified traders using UPI, Bank Transfer, M-Pesa, or GPay.',
-      url: `https://dp2p.deriv.com/?operation=buy&lang=en&currency=${encodeURIComponent(activeCurrency)}`,
+      description: 'Buy funds directly from local verified traders using UPI, Bank Transfer, M-Pesa, or GPay on Deriv P2P.',
+      url: validateSafeHttpsUrl(cashierLinks.depositP2pUrl) || DEFAULT_CASHIER_LINKS.depositP2pUrl,
+      redirectDirect: true,
       icon: Users,
       textColor: 'text-cyan-400',
       badge: '0% FEE',
@@ -262,7 +265,8 @@ export const CashierHub: React.FC<CashierHubProps> = ({
       title: 'Deposit Crypto',
       tag: 'Blockchain Transfers',
       description: 'Deposit cryptocurrency directly: USDT (TRC20/ERC20), BTC, ETH, LTC, BUSD or USDC.',
-      url: 'https://home.deriv.com/dashboard/deposit?from=portfolio&flow=crypto',
+      url: validateSafeHttpsUrl(cashierLinks.depositCryptoUrl) || DEFAULT_CASHIER_LINKS.depositCryptoUrl,
+      redirectDirect: true,
       icon: Coins,
       textColor: 'text-amber-400',
       badge: 'INSTANT',
@@ -274,6 +278,7 @@ export const CashierHub: React.FC<CashierHubProps> = ({
       tag: 'Authorized Local Agents',
       description: 'Browse certified Deriv payment agents operating in your country and local currency.',
       url: 'https://home.deriv.com/dashboard/deposit/payment-agent?from=portfolio',
+      redirectDirect: false,
       icon: Building2,
       textColor: 'text-purple-400',
       badge: 'LIVE DIRECTORY',
@@ -285,20 +290,22 @@ export const CashierHub: React.FC<CashierHubProps> = ({
     {
       id: 'withdraw_usd',
       title: `Withdraw ${activeCurrency}`,
-      tag: 'Verified Payout Link',
-      description: 'Verify your Deriv email and launch an authenticated Cashier payout session to your bank or card.',
-      url: `https://home.deriv.com/dashboard/withdraw?from=portfolio&currency=${encodeURIComponent(activeCurrency)}`,
+      tag: 'Verified Payout Portal',
+      description: 'Open official Deriv Withdrawal Cashier to withdraw funds to your bank account, card, or e-wallet.',
+      url: validateSafeHttpsUrl(cashierLinks.withdrawUsdUrl) || DEFAULT_CASHIER_LINKS.withdrawUsdUrl,
+      redirectDirect: true,
       icon: ArrowUpRight,
       textColor: 'text-rose-400',
-      badge: '2-STEP SECURE',
+      badge: 'DIRECT REDIRECT',
       gradient: 'from-rose-950/80 via-[#141922] to-red-900/40 border-rose-500/40 hover:border-rose-500/80'
     },
     {
       id: 'p2p_sell',
       title: 'P2P Cash Out',
       tag: 'Sell to Local Buyers',
-      description: 'Sell your balance to local buyers and receive payment straight into your local bank or UPI.',
-      url: `https://dp2p.deriv.com/?operation=sell&lang=en&currency=${encodeURIComponent(activeCurrency)}`,
+      description: 'Sell your balance to local buyers on Deriv P2P and receive payment straight into your bank or UPI.',
+      url: validateSafeHttpsUrl(cashierLinks.withdrawP2pUrl) || DEFAULT_CASHIER_LINKS.withdrawP2pUrl,
+      redirectDirect: true,
       icon: Users,
       textColor: 'text-cyan-400',
       badge: 'HIGH RATES',
@@ -308,8 +315,9 @@ export const CashierHub: React.FC<CashierHubProps> = ({
       id: 'withdraw_crypto',
       title: 'Withdraw Crypto',
       tag: 'Blockchain Withdrawal',
-      description: 'Verify via email and send crypto funds directly from your account to your personal wallet.',
-      url: 'https://home.deriv.com/dashboard/withdraw?from=portfolio&flow=crypto',
+      description: 'Open official Deriv Crypto Withdrawal portal to send crypto funds directly to your personal wallet.',
+      url: validateSafeHttpsUrl(cashierLinks.withdrawCryptoUrl) || DEFAULT_CASHIER_LINKS.withdrawCryptoUrl,
+      redirectDirect: true,
       icon: Coins,
       textColor: 'text-amber-400',
       badge: 'SECURE',
@@ -321,6 +329,7 @@ export const CashierHub: React.FC<CashierHubProps> = ({
       tag: 'Direct Cash Out',
       description: 'Select an authorized payment agent and submit a verified in-app withdrawal in local currency.',
       url: 'https://home.deriv.com/dashboard/withdraw/payment-agent?from=portfolio',
+      redirectDirect: false,
       icon: Building2,
       textColor: 'text-purple-400',
       badge: 'LOCAL CASH',
@@ -555,12 +564,9 @@ export const CashierHub: React.FC<CashierHubProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 animate-in fade-in slide-in-from-bottom-2 duration-300">
             {currentBoxes.map((box) => {
               const BoxIcon = box.icon;
-              return (
-                <div
-                  key={box.id}
-                  onClick={() => handleGatewayAction(box.id, box.url)}
-                  className={`bg-gradient-to-b ${box.gradient} border rounded-2xl p-5 shadow-xl hover:shadow-2xl transition-all cursor-pointer group flex flex-col justify-between relative overflow-hidden hover:scale-[1.01] active:scale-[0.99]`}
-                >
+              const cardClassName = `bg-gradient-to-b ${box.gradient} border rounded-2xl p-5 shadow-xl hover:shadow-2xl transition-all cursor-pointer group flex flex-col justify-between relative overflow-hidden hover:scale-[1.01] active:scale-[0.99]`;
+              const cardBody = (
+                <>
                   <div className="absolute top-0 right-0 w-24 h-24 bg-white/5 rounded-full blur-xl pointer-events-none group-hover:bg-white/10 transition-all" />
 
                   <div>
@@ -592,6 +598,31 @@ export const CashierHub: React.FC<CashierHubProps> = ({
                     </span>
                     <ExternalLink className="w-4 h-4 opacity-75 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all" />
                   </div>
+                </>
+              );
+
+              if (box.redirectDirect) {
+                return (
+                  <a
+                    key={box.id}
+                    href={box.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => ensureRealAccount()}
+                    className={cardClassName}
+                  >
+                    {cardBody}
+                  </a>
+                );
+              }
+
+              return (
+                <div
+                  key={box.id}
+                  onClick={() => handleGatewayAction(box.id, box.url)}
+                  className={cardClassName}
+                >
+                  {cardBody}
                 </div>
               );
             })}

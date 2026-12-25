@@ -47,7 +47,8 @@ export const DerivWalletsView: React.FC<DerivWalletsViewProps> = ({ setCustomAle
     authorizePaymentScope,
     executePlatformTransfer,
     clearTransferStatus,
-    addDerivWallet
+    addDerivWallet,
+    cashierLinks
   } = useDeriv();
 
   const [addingCurrency, setAddingCurrency] = useState<string | null>(null);
@@ -188,7 +189,7 @@ export const DerivWalletsView: React.FC<DerivWalletsViewProps> = ({ setCustomAle
         {activeTab === 'wallets' && (
           <div className="flex items-center gap-2 flex-wrap">
             <a
-              href="https://home.deriv.com/dashboard/deposit?from=portfolio&currency=USD"
+              href={cashierLinks.depositUsdUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="px-3.5 py-1.5 bg-emerald-500 hover:bg-emerald-600 text-black font-extrabold text-xs rounded-xl shadow-lg shadow-emerald-500/20 transition-all flex items-center gap-1.5"
@@ -324,7 +325,7 @@ export const DerivWalletsView: React.FC<DerivWalletsViewProps> = ({ setCustomAle
                   <span>Authorize Payment Scope</span>
                 </button>
                 <a
-                  href="https://home.deriv.com/dashboard/deposit?from=portfolio&currency=USD"
+                  href={cashierLinks.depositUsdUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="px-3.5 py-2 bg-emerald-500 hover:bg-emerald-600 text-black font-bold text-xs rounded-xl flex items-center gap-1.5 shrink-0"
