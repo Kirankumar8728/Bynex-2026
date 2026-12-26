@@ -1061,19 +1061,44 @@ async function startServer() {
   // Referral Traffic, Clicks, Signups, History, Export & Import Routes
   // ============================================================================
   app.post("/api/referrals/track", async (req: express.Request, res: express.Response) => {
-    const { eventType, referrerId, referredUserId, source, landingPath } = req.body || {};
+    const { eventType, referrerId, referredUserId, relatedAccountIds, source, landingPath } = req.body || {};
     if (typeof referrerId !== 'string' || !referrerId.trim()) {
       return res.status(400).json({ success: false, error: "referrerId is required" });
     }
+    const cleanReferrerId = referrerId.trim().slice(0, 128);
+    const cleanReferredId = typeof referredUserId === 'string' && referredUserId.trim()
+      ? referredUserId.trim().slice(0, 128)
+      : null;
+    const cleanRelatedIds = Array.isArray(relatedAccountIds)
+      ? Array.from(
+          new Set(
+            relatedAccountIds
+              .filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
+              .map((id) => id.trim().slice(0, 128))
+          )
+        ).slice(0, 20)
+      : [];
+
     const cleanType = eventType === 'signup' ? 'signup' : eventType === 'visit' ? 'visit' : 'click';
+    if (cleanType === 'signup') {
+      const ownUpper = new Set<string>([
+        ...(cleanReferredId ? [cleanReferredId.toUpperCase()] : []),
+        ...cleanRelatedIds.map((id) => id.toUpperCase()),
+      ]);
+      if (ownUpper.has(cleanReferrerId.toUpperCase())) {
+        return res.status(400).json({ success: false, error: "Self-referrals are not permitted" });
+      }
+    }
+
     const ua = String(req.headers['user-agent'] || '');
     const uaHash = ua ? crypto.createHash('sha256').update(ua).digest('hex').slice(0, 16) : '';
 
     try {
       const record = await db.trackReferralEvent({
         eventType: cleanType,
-        referrerId: referrerId.trim().slice(0, 128),
-        referredUserId: typeof referredUserId === 'string' && referredUserId.trim() ? referredUserId.trim().slice(0, 128) : null,
+        referrerId: cleanReferrerId,
+        referredUserId: cleanReferredId,
+        relatedAccountIds: cleanRelatedIds,
         source: typeof source === 'string' && source.trim() ? source.trim().slice(0, 64) : 'direct',
         landingPath: typeof landingPath === 'string' && landingPath.trim() ? landingPath.trim().slice(0, 255) : '/',
         userAgentHash: uaHash,
@@ -1081,6 +1106,20 @@ async function startServer() {
       res.json({ success: true, event: record });
     } catch (err: unknown) {
       res.status(500).json({ success: false, error: err instanceof Error ? err.message : 'Failed to track referral event' });
+    }
+  });
+
+  app.post("/api/referrals/sync-accounts", async (req: express.Request, res: express.Response) => {
+    const authUser = await resolveAuthenticatedDerivAccounts(req);
+    if (!authUser || authUser.accounts.length === 0) {
+      return res.status(401).json({ success: false, error: 'Authentication required' });
+    }
+    try {
+      const accountIds = authUser.accounts.map((a) => a.loginid).filter(Boolean);
+      const result = await db.syncReferralAccountAliases(accountIds);
+      res.json({ success: true, referrerId: result.referrerId });
+    } catch (err: unknown) {
+      res.status(500).json({ success: false, error: err instanceof Error ? err.message : 'Failed to sync referral accounts' });
     }
   });
 
@@ -1382,7 +1421,7 @@ async function startServer() {
   });
 
   app.post("/api/process-trade", async (req: express.Request, res: express.Response) => {
-    const { userId, contractId, profit, buyPrice, appId, referrerId } = req.body || {};
+    const { userId, contractId, profit, buyPrice, appId, referrerId, relatedAccountIds } = req.body || {};
     if (typeof userId !== 'string' || !userId.trim() || !contractId) {
       return res.status(400).json({ error: "Missing data" });
     }
@@ -1403,6 +1442,13 @@ async function startServer() {
     }
 
     try {
+      const authUser = await resolveAuthenticatedDerivAccounts(req).catch(() => null);
+      const bodyRelated = Array.isArray(relatedAccountIds)
+        ? relatedAccountIds.filter((id): id is string => typeof id === 'string' && Boolean(id.trim())).map((id) => id.trim())
+        : [];
+      const verifiedRelated = authUser ? authUser.accounts.map((a) => a.loginid) : [];
+      const mergedRelated = Array.from(new Set([...verifiedRelated, ...bodyRelated])).slice(0, 20);
+
       const cleanContractId = String(contractId).trim();
       const result = await db.processTradeCommission({
         userId: cleanUserId,
@@ -1410,6 +1456,7 @@ async function startServer() {
         buyPrice: Number(buyPrice || 0),
         profit: Number(profit || 0),
         referrerId: cleanReferrerId,
+        relatedAccountIds: mergedRelated,
       });
 
       res.json({ success: true, commission: result.commission, awardedTo: result.awardedTo });

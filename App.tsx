@@ -261,6 +261,7 @@ const App: React.FC = () => {
     if (referralCode) {
       localStorage.setItem('referral_code', referralCode);
       localStorage.setItem('desi_ref', referralCode);
+      localStorage.setItem('desi_ref_source', utmSource);
       const sessionKey = `ref_click_logged_${referralCode}_${activePromo || 'root'}`;
       if (!sessionStorage.getItem(sessionKey)) {
         sessionStorage.setItem(sessionKey, '1');
@@ -574,21 +575,29 @@ const App: React.FC = () => {
       }
 
       const rawStoredRef = localStorage.getItem('desi_ref') || localStorage.getItem('referral_code');
-      const storedRef = rawStoredRef ? rawStoredRef.trim() : null;
+      const candidateRef = rawStoredRef ? rawStoredRef.trim() : '';
+      const isSelfRef = candidateRef
+        ? allOwnAccountIds.some((id) => id.toUpperCase() === candidateRef.toUpperCase())
+        : false;
+      const storedRef = candidateRef && !isSelfRef ? candidateRef : null;
+      const { accessToken } = getInMemoryToken();
 
       try {
         const res = await fetch('/api/process-trade', {
           method: 'POST',
-          headers: { 
-            'Content-Type': 'application/json'
+          headers: {
+            'Content-Type': 'application/json',
+            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
           },
+          credentials: 'same-origin',
           body: JSON.stringify({
             userId: account.loginid,
             contractId: contract.contract_id,
             profit: parseFloat(String(contract.profit || 0)),
             buyPrice: parseFloat(String(contract.buy_price || contract.amount || contract.payout || 0)),
             appId: NEW_APP_ID.toString(),
-            referrerId: storedRef || undefined
+            referrerId: storedRef || undefined,
+            relatedAccountIds: allOwnAccountIds,
           })
         });
         const data = await res.json();
@@ -598,7 +607,6 @@ const App: React.FC = () => {
           persistManualTradeIds();
           
           // Fetch updated balance and total referrals from server after successful trade recording
-          const { accessToken } = getInMemoryToken();
           const balRes = await fetch(`/api/referral-balance/${encodeURIComponent(account.loginid)}`, {
             headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
             credentials: 'same-origin',
@@ -615,7 +623,7 @@ const App: React.FC = () => {
         console.error("Failed to record trade:", err);
       }
     }
-  }, [account, persistManualTradeIds]);
+  }, [account, allOwnAccountIds, persistManualTradeIds]);
 
   const [hasSentWelcome, setHasSentWelcome] = useState(false);
 
@@ -673,52 +681,85 @@ const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (account?.loginid) {
-      if (referralAccountId) {
-        void fetchUserReferralDashboard(referralAccountId);
-      }
+    if (!account?.loginid) return;
 
-      const rawRef = localStorage.getItem('desi_ref') || localStorage.getItem('referral_code');
-      const storedRef = rawRef ? rawRef.trim() : '';
-      if (storedRef) {
-        const allOwnIds = new Set<string>();
-        allOwnIds.add(account.loginid);
-        if (Array.isArray(availableAccounts)) {
-          availableAccounts.forEach((acc) => {
-            if (acc?.loginid) allOwnIds.add(acc.loginid);
-          });
-        }
-
-        // Block self-referrals across both Demo and Real accounts belonging to the same user
-        if (!allOwnIds.has(storedRef)) {
-          allOwnIds.forEach((loginId) => {
-            const signupKey = `ref_signup_logged_${loginId}`;
-            if (!localStorage.getItem(signupKey)) {
-              localStorage.setItem(signupKey, '1');
-              fetch('/api/referrals/track', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  eventType: 'signup',
-                  referrerId: storedRef,
-                  referredUserId: loginId,
-                  source: 'oauth_login',
-                }),
-              })
-                .then((res) => {
-                  if (!res.ok) {
-                    localStorage.removeItem(signupKey);
-                  }
-                })
-                .catch(() => {
-                  localStorage.removeItem(signupKey);
-                });
-            }
-          });
-        }
-      }
+    if (referralAccountId) {
+      void fetchUserReferralDashboard(referralAccountId);
     }
-  }, [account?.loginid, referralAccountId, availableAccounts, fetchUserReferralDashboard]);
+
+    // Wait until availableAccounts finishes loading so self-referrals and Real+Demo sibling IDs are evaluated together
+    if (availableAccounts.length === 0) return;
+
+    const ownUpper = new Set(allOwnAccountIds.map((id) => id.toUpperCase()));
+    const rawRef = localStorage.getItem('desi_ref') || localStorage.getItem('referral_code');
+    const storedRef = rawRef ? rawRef.trim() : '';
+
+    // Clear accidental self-referral if user clicked their own link across Demo or Real accounts
+    if (storedRef && ownUpper.has(storedRef.toUpperCase())) {
+      localStorage.removeItem('desi_ref');
+      localStorage.removeItem('referral_code');
+      localStorage.removeItem('desi_ref_source');
+      return;
+    }
+
+    const canonicalUserId = realAccount?.loginid || account.loginid;
+    const accountSetSig = [...allOwnAccountIds].sort().join(',');
+
+    if (storedRef) {
+      const signupKey = `ref_signup_synced_${canonicalUserId}`;
+      const targetSig = `${storedRef}:${accountSetSig}`;
+      if (localStorage.getItem(signupKey) !== targetSig) {
+        localStorage.setItem(signupKey, targetSig);
+        const savedSource = localStorage.getItem('desi_ref_source') || 'oauth_login';
+        fetch('/api/referrals/track', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            eventType: 'signup',
+            referrerId: storedRef,
+            referredUserId: canonicalUserId,
+            relatedAccountIds: allOwnAccountIds,
+            source: savedSource,
+          }),
+        })
+          .then((res) => {
+            if (!res.ok) {
+              localStorage.removeItem(signupKey);
+            }
+          })
+          .catch(() => {
+            localStorage.removeItem(signupKey);
+          });
+      }
+      return;
+    }
+
+    // Sync sibling accounts across sessions/devices if localStorage lost desi_ref after earlier signup
+    const aliasSyncKey = `bynex_ref_alias_sync_${accountSetSig}`;
+    if (!sessionStorage.getItem(aliasSyncKey)) {
+      sessionStorage.setItem(aliasSyncKey, '1');
+      const { accessToken } = getInMemoryToken();
+      fetch('/api/referrals/sync-accounts', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+        },
+        credentials: 'same-origin',
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          const resolvedRef = typeof data?.referrerId === 'string' ? data.referrerId.trim() : '';
+          if (resolvedRef && !ownUpper.has(resolvedRef.toUpperCase())) {
+            localStorage.setItem('desi_ref', resolvedRef);
+            localStorage.setItem('referral_code', resolvedRef);
+          }
+        })
+        .catch(() => {
+          sessionStorage.removeItem(aliasSyncKey);
+        });
+    }
+  }, [account?.loginid, referralAccountId, realAccount?.loginid, availableAccounts.length, allOwnAccountIds, fetchUserReferralDashboard]);
 
   // Refresh user referral analytics when visiting Refer & Earn or when Admin restores backups
   useEffect(() => {
@@ -780,6 +821,18 @@ const App: React.FC = () => {
     if (typeof window !== 'undefined') {
       const sp = new URLSearchParams(window.location.search);
       if (window.location.pathname.startsWith('/callback') || sp.has('code')) {
+        return;
+      }
+      if (sp.get('install') === '1') {
+        sp.delete('install');
+        const nextSearch = sp.toString();
+        window.history.replaceState({}, '', window.location.pathname + (nextSearch ? `?${nextSearch}` : ''));
+        try {
+          sessionStorage.removeItem('bynex_pwa_prompt_dismissed');
+        } catch {
+          // ignore
+        }
+        setShowPwaInstallModal(true);
         return;
       }
       if (sessionStorage.getItem('bynex_pwa_prompt_dismissed') === '1') {
@@ -1806,15 +1859,20 @@ const App: React.FC = () => {
               </div>
             </div>
 
-            {localStorage.getItem('desi_ref') && (
-              <div className="bg-green-500/10 border border-green-500/20 p-4 rounded-2xl flex items-center gap-3">
-                <ShieldCheck className="w-5 h-5 text-green-500" />
-                <div>
-                  <p className="text-[10px] font-black text-green-500 uppercase">Active Referrer</p>
-                  <p className="text-xs font-bold text-white uppercase">{localStorage.getItem('desi_ref')}</p>
+            {(() => {
+              const activeRef = localStorage.getItem('desi_ref')?.trim();
+              if (!activeRef) return null;
+              if (allOwnAccountIds.some((id) => id.toUpperCase() === activeRef.toUpperCase())) return null;
+              return (
+                <div className="bg-green-500/10 border border-green-500/20 p-4 rounded-2xl flex items-center gap-3">
+                  <ShieldCheck className="w-5 h-5 text-green-500" />
+                  <div>
+                    <p className="text-[10px] font-black text-green-500 uppercase">Active Referrer</p>
+                    <p className="text-xs font-bold text-white uppercase">{activeRef}</p>
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             <div className="bg-white/5 border border-white/10 p-5 sm:p-6 rounded-3xl space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">

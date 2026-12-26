@@ -39,6 +39,24 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
   onInstall,
 }) => {
   const [justInstalled, setJustInstalled] = React.useState(false);
+  const [showFallbackSteps, setShowFallbackSteps] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!isOpen) {
+      setShowFallbackSteps(false);
+    }
+  }, [isOpen]);
+
+  const standaloneInstallHref = React.useMemo(() => {
+    if (typeof window === 'undefined') return '/?install=1';
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('install', '1');
+      return url.toString();
+    } catch {
+      return '/?install=1';
+    }
+  }, [isOpen]);
 
   const handleInstallClick = async () => {
     const accepted = await onInstall();
@@ -47,7 +65,9 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
       setTimeout(() => {
         onClose();
       }, 1400);
+      return;
     }
+    setShowFallbackSteps(true);
   };
 
   if (isInstalled && !justInstalled) {
@@ -142,8 +162,31 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
                   </div>
                 </div>
 
-                {/* Browser-Specific Install Controls */}
-                {isInstallable ? (
+                {/* Direct Install CTA + Device-Specific Completion Guidance */}
+                {isInIframe && !isInstallable ? (
+                  <div className="space-y-2.5">
+                    <a
+                      href={standaloneInstallHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full py-3.5 px-4 bg-red-600 hover:bg-red-500 text-white rounded-2xl font-black text-xs uppercase tracking-wider shadow-lg shadow-red-600/25 transition-all flex items-center justify-center gap-2"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>Install Bynex App Now</span>
+                      <ExternalLink className="w-3.5 h-3.5 opacity-80" />
+                    </a>
+                    <p className="text-[11px] text-center text-gray-400 leading-relaxed">
+                      Opens in a full browser tab to trigger 1-tap app installation on your device.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className="w-full py-2.5 bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white rounded-2xl font-bold text-xs uppercase tracking-wider transition-colors"
+                    >
+                      Continue in Web
+                    </button>
+                  </div>
+                ) : (
                   <div className="space-y-2.5">
                     <button
                       type="button"
@@ -156,96 +199,65 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
                       ) : (
                         <Download className="w-4 h-4" />
                       )}
-                      <span>{isInstalling ? 'Opening Installer...' : 'Install Bynex App Now'}</span>
+                      <span>
+                        {isInstalling
+                          ? 'Installing App...'
+                          : isInstallable
+                          ? 'Install Bynex App Now'
+                          : isIOS
+                          ? 'Install App on iPhone / iPad'
+                          : 'Install Bynex App Now'}
+                      </span>
                     </button>
+
+                    {(showFallbackSteps || (isIOS && !isInstallable)) && (
+                      <div className="bg-white/5 border border-white/10 rounded-2xl p-3.5 space-y-2 text-xs text-gray-200 animate-in fade-in duration-200">
+                        {isIOS ? (
+                          <>
+                            <p className="text-[10px] font-black uppercase tracking-wider text-amber-300">
+                              Complete 1-Step Safari Install
+                            </p>
+                            <div className="flex items-center gap-2.5">
+                              <Share2 className="w-4 h-4 text-cyan-400 shrink-0" />
+                              <span>
+                                1. Tap the <strong>Share</strong> icon in your Safari toolbar.
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2.5">
+                              <PlusSquare className="w-4 h-4 text-emerald-400 shrink-0" />
+                              <span>
+                                2. Scroll and tap <strong>Add to Home Screen</strong>, then tap <strong>Add</strong>.
+                              </span>
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <p className="text-[10px] font-black uppercase tracking-wider text-cyan-300">
+                              Complete Install via Browser Toolbar
+                            </p>
+                            <div className="flex items-start gap-2.5">
+                              <Download className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                              <span>
+                                Click the <strong>Install Bynex Trader</strong> icon in the right side of your address bar.
+                              </span>
+                            </div>
+                            <div className="flex items-start gap-2.5">
+                              <MoreVertical className="w-4 h-4 text-gray-400 shrink-0 mt-0.5" />
+                              <span>
+                                Or open your browser menu and choose <strong>Install app</strong> / <strong>Add to Home screen</strong>.
+                              </span>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    )}
+
                     <button
                       type="button"
                       onClick={onClose}
                       className="w-full py-2.5 bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white rounded-2xl font-bold text-xs uppercase tracking-wider transition-colors"
                     >
                       Maybe Later
-                    </button>
-                  </div>
-                ) : isIOS ? (
-                  <div className="space-y-3">
-                    <div className="bg-white/5 border border-white/10 rounded-2xl p-3.5 space-y-2.5 text-xs text-gray-200">
-                      <p className="text-[10px] font-black uppercase tracking-wider text-amber-300">
-                        Install on iPhone / iPad (Safari)
-                      </p>
-                      <div className="flex items-center gap-2.5">
-                        <Share2 className="w-4 h-4 text-cyan-400 shrink-0" />
-                        <span>
-                          1. Tap the <strong>Share</strong> icon in your Safari toolbar.
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2.5">
-                        <PlusSquare className="w-4 h-4 text-emerald-400 shrink-0" />
-                        <span>
-                          2. Scroll down and tap <strong>Add to Home Screen</strong>.
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2.5">
-                        <CheckCircle2 className="w-4 h-4 text-red-400 shrink-0" />
-                        <span>
-                          3. Tap <strong>Add</strong> in the top-right corner to install.
-                        </span>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={onClose}
-                      className="w-full py-3 bg-red-600 hover:bg-red-500 text-white rounded-2xl font-black text-xs uppercase tracking-wider transition-colors"
-                    >
-                      Got It
-                    </button>
-                  </div>
-                ) : isInIframe ? (
-                  <div className="space-y-2.5">
-                    <p className="text-[11px] text-amber-200/90 bg-amber-500/10 border border-amber-500/25 rounded-xl px-3.5 py-2.5 leading-relaxed">
-                      Browser security restricts app installation inside embedded previews. Open Bynex Trader in your main browser tab to install in 1 tap.
-                    </p>
-                    <a
-                      href={typeof window !== 'undefined' ? window.location.href : '/'}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="w-full py-3.5 px-4 bg-red-600 hover:bg-red-500 text-white rounded-2xl font-black text-xs uppercase tracking-wider shadow-lg shadow-red-600/25 transition-all flex items-center justify-center gap-2"
-                    >
-                      <ExternalLink className="w-4 h-4" />
-                      <span>Open in Browser to Install</span>
-                    </a>
-                    <button
-                      type="button"
-                      onClick={onClose}
-                      className="w-full py-2.5 bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white rounded-2xl font-bold text-xs uppercase tracking-wider transition-colors"
-                    >
-                      Continue in Web
-                    </button>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    <div className="bg-white/5 border border-white/10 rounded-2xl p-3.5 space-y-2 text-xs text-gray-200">
-                      <p className="text-[10px] font-black uppercase tracking-wider text-cyan-300">
-                        Quick Browser Install Steps
-                      </p>
-                      <div className="flex items-start gap-2.5">
-                        <Download className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                        <span>
-                          Look for the <strong>Install Bynex Trader</strong> icon on the right side of your address bar.
-                        </span>
-                      </div>
-                      <div className="flex items-start gap-2.5">
-                        <MoreVertical className="w-4 h-4 text-gray-400 shrink-0 mt-0.5" />
-                        <span>
-                          Or open your browser menu and select <strong>Install app</strong> / <strong>Add to Home screen</strong>.
-                        </span>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={onClose}
-                      className="w-full py-3 bg-white/10 hover:bg-white/15 text-white rounded-2xl font-black text-xs uppercase tracking-wider transition-colors"
-                    >
-                      Got It
                     </button>
                   </div>
                 )}

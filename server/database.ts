@@ -123,6 +123,16 @@ export class UnifiedDatabase {
     `);
 
     await conn.execute(`
+      CREATE TABLE IF NOT EXISTS referral_account_aliases (
+        account_id VARCHAR(128) NOT NULL PRIMARY KEY,
+        referrer_id VARCHAR(128) NOT NULL,
+        canonical_user_id VARCHAR(128) NULL,
+        updated_at VARCHAR(64) NOT NULL,
+        INDEX idx_raa_referrer (referrer_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
+    await conn.execute(`
       CREATE TABLE IF NOT EXISTS referral_events (
         id VARCHAR(64) NOT NULL PRIMARY KEY,
         event_type VARCHAR(16) NOT NULL,
@@ -535,12 +545,143 @@ export class UnifiedDatabase {
   // Referral Trades, Traffic, Clicks, Signups & Analytics
   // --------------------------------------------------------------------------
 
+  private isVirtualAccountId(loginId: string): boolean {
+    const upper = loginId.trim().toUpperCase();
+    return upper.startsWith('VRTC') || upper.startsWith('VR') || upper.startsWith('DOT');
+  }
+
+  private normalizeCandidateIds(primaryId?: string | null, relatedIds?: string[]): string[] {
+    const seen = new Set<string>();
+    const result: string[] = [];
+    const add = (raw?: string | null) => {
+      if (typeof raw !== 'string') return;
+      const trimmed = raw.trim().slice(0, 128);
+      if (!trimmed) return;
+      const key = trimmed.toUpperCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      result.push(trimmed);
+    };
+    add(primaryId);
+    if (Array.isArray(relatedIds)) {
+      for (const id of relatedIds.slice(0, 20)) add(id);
+    }
+    return result;
+  }
+
+  private async resolveStoredReferrerMysql(
+    conn: PoolConnection | Pool,
+    candidateIds: string[]
+  ): Promise<string | null> {
+    if (candidateIds.length === 0) return null;
+    const placeholders = candidateIds.map(() => '?').join(',');
+    const candidateUpper = new Set(candidateIds.map((id) => id.toUpperCase()));
+
+    const [aliasRows] = await conn.execute<RowDataPacket[]>(
+      `SELECT referrer_id FROM referral_account_aliases WHERE account_id IN (${placeholders}) LIMIT 5`,
+      candidateIds
+    );
+    for (const row of aliasRows) {
+      const refId = String(row.referrer_id || '').trim();
+      if (refId && !candidateUpper.has(refId.toUpperCase())) {
+        return refId;
+      }
+    }
+
+    const [linkedRows] = await conn.execute<RowDataPacket[]>(
+      `SELECT referrer_id FROM referral_links WHERE referred_user_id IN (${placeholders}) LIMIT 5`,
+      candidateIds
+    );
+    for (const row of linkedRows) {
+      const refId = String(row.referrer_id || '').trim();
+      if (refId && !candidateUpper.has(refId.toUpperCase())) {
+        return refId;
+      }
+    }
+
+    const [evtRows] = await conn.execute<RowDataPacket[]>(
+      `SELECT referrer_id FROM referral_events WHERE event_type = 'signup' AND referred_user_id IN (${placeholders}) ORDER BY created_at ASC LIMIT 5`,
+      candidateIds
+    );
+    for (const row of evtRows) {
+      const refId = String(row.referrer_id || '').trim();
+      if (refId && !candidateUpper.has(refId.toUpperCase())) {
+        return refId;
+      }
+    }
+    return null;
+  }
+
+  private async bindAccountAliasesMysql(
+    conn: PoolConnection | Pool,
+    candidateIds: string[],
+    referrerId: string,
+    canonicalUserId: string,
+    nowIso: string
+  ): Promise<void> {
+    const refUpper = referrerId.toUpperCase();
+    for (const id of candidateIds) {
+      if (id.toUpperCase() === refUpper) continue;
+      await conn.execute(
+        `INSERT INTO referral_account_aliases (account_id, referrer_id, canonical_user_id, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           canonical_user_id = COALESCE(VALUES(canonical_user_id), canonical_user_id),
+           updated_at = VALUES(updated_at)`,
+        [id, referrerId, canonicalUserId, nowIso]
+      );
+    }
+  }
+
+  async syncReferralAccountAliases(accountIds: string[]): Promise<{ referrerId: string | null }> {
+    const candidateIds = this.normalizeCandidateIds(null, accountIds);
+    if (candidateIds.length === 0) return { referrerId: null };
+    if (this.engine !== 'mysql' || !this.pool) {
+      return this.localDb.syncReferralAccountAliases(candidateIds);
+    }
+
+    try {
+      const referrerId = await this.resolveStoredReferrerMysql(this.pool, candidateIds);
+      if (!referrerId) {
+        return { referrerId: null };
+      }
+
+      const nowIso = new Date().toISOString();
+      const preferredRealId = candidateIds.find((id) => !this.isVirtualAccountId(id)) || candidateIds[0];
+      await this.bindAccountAliasesMysql(this.pool, candidateIds, referrerId, preferredRealId, nowIso);
+
+      const placeholders = candidateIds.map(() => '?').join(',');
+      const [refRows] = await this.pool.execute<RowDataPacket[]>(
+        `SELECT ref_key, referrer_id, referred_user_id, first_traded_at
+         FROM referral_links
+         WHERE referrer_id = ? AND referred_user_id IN (${placeholders})
+         LIMIT 1`,
+        [referrerId, ...candidateIds]
+      );
+      if (refRows.length > 0 && preferredRealId) {
+        const currentReferred = String(refRows[0].referred_user_id);
+        if (this.isVirtualAccountId(currentReferred) && !this.isVirtualAccountId(preferredRealId)) {
+          await this.pool.execute(
+            'UPDATE referral_links SET ref_key = ?, referred_user_id = ? WHERE ref_key = ?',
+            [`${referrerId}:${preferredRealId}`, preferredRealId, String(refRows[0].ref_key)]
+          );
+        }
+      }
+
+      return { referrerId };
+    } catch (err) {
+      this.fallbackToLocal(err);
+      return this.localDb.syncReferralAccountAliases(candidateIds);
+    }
+  }
+
   async processTradeCommission(input: {
     userId: string;
     contractId: string;
     buyPrice: number;
     profit: number;
     referrerId: string | null;
+    relatedAccountIds?: string[];
   }): Promise<{ commission: number; awardedTo: string }> {
     if (this.engine !== 'mysql' || !this.pool) {
       return this.localDb.processTradeCommission(input);
@@ -553,6 +694,8 @@ export class UnifiedDatabase {
     }
     const commission = Number((stakeAmount * 0.02).toFixed(8));
     const nowIso = new Date().toISOString();
+    const candidateIds = this.normalizeCandidateIds(input.userId, input.relatedAccountIds);
+    const candidateUpper = new Set(candidateIds.map((id) => id.toUpperCase()));
 
     let conn: PoolConnection | null = null;
     try {
@@ -570,27 +713,12 @@ export class UnifiedDatabase {
         throw err;
       }
 
-      // Resolve permanently tagged referrer if client didn't retain localStorage referrerId
-      let effectiveReferrerId =
-        input.referrerId && input.referrerId.trim() && input.referrerId.trim() !== input.userId
-          ? input.referrerId.trim()
-          : null;
-
-      if (!effectiveReferrerId) {
-        const [linkedRows] = await conn.execute<RowDataPacket[]>(
-          'SELECT referrer_id FROM referral_links WHERE referred_user_id = ? LIMIT 1',
-          [input.userId]
-        );
-        if (linkedRows.length > 0 && linkedRows[0].referrer_id && String(linkedRows[0].referrer_id) !== input.userId) {
-          effectiveReferrerId = String(linkedRows[0].referrer_id);
-        } else {
-          const [evtRows] = await conn.execute<RowDataPacket[]>(
-            'SELECT referrer_id FROM referral_events WHERE event_type = ? AND referred_user_id = ? ORDER BY created_at ASC LIMIT 1',
-            ['signup', input.userId]
-          );
-          if (evtRows.length > 0 && evtRows[0].referrer_id && String(evtRows[0].referrer_id) !== input.userId) {
-            effectiveReferrerId = String(evtRows[0].referrer_id);
-          }
+      // Always prefer permanent server-side attribution across all sibling IDs
+      let effectiveReferrerId = await this.resolveStoredReferrerMysql(conn, candidateIds);
+      if (!effectiveReferrerId && input.referrerId && input.referrerId.trim()) {
+        const reqRef = input.referrerId.trim();
+        if (!candidateUpper.has(reqRef.toUpperCase())) {
+          effectiveReferrerId = reqRef;
         }
       }
 
@@ -614,18 +742,29 @@ export class UnifiedDatabase {
       );
 
       let addedReferral = 0;
-      if (effectiveReferrerId && effectiveReferrerId !== input.userId) {
-        const refKey = `${effectiveReferrerId}:${input.userId}`;
+      if (effectiveReferrerId && !candidateUpper.has(effectiveReferrerId.toUpperCase())) {
+        await this.bindAccountAliasesMysql(conn, candidateIds, effectiveReferrerId, input.userId, nowIso);
+        const placeholders = candidateIds.map(() => '?').join(',');
         const [refRows] = await conn.execute<RowDataPacket[]>(
-          'SELECT ref_key FROM referral_links WHERE referred_user_id = ? LIMIT 1',
-          [input.userId]
+          `SELECT ref_key, referrer_id, referred_user_id FROM referral_links WHERE referred_user_id IN (${placeholders}) LIMIT 1`,
+          candidateIds
         );
         if (refRows.length === 0) {
+          const refKey = `${effectiveReferrerId}:${input.userId}`;
           await conn.execute(
             'INSERT INTO referral_links (ref_key, referrer_id, referred_user_id, first_traded_at) VALUES (?, ?, ?, ?)',
             [refKey, effectiveReferrerId, input.userId, nowIso]
           );
           addedReferral = 1;
+        } else {
+          const existingReferred = String(refRows[0].referred_user_id);
+          const existingReferrer = String(refRows[0].referrer_id);
+          if (this.isVirtualAccountId(existingReferred) && !this.isVirtualAccountId(input.userId)) {
+            await conn.execute(
+              'UPDATE referral_links SET ref_key = ?, referred_user_id = ? WHERE ref_key = ?',
+              [`${existingReferrer}:${input.userId}`, input.userId, String(refRows[0].ref_key)]
+            );
+          }
         }
       }
 
@@ -656,6 +795,7 @@ export class UnifiedDatabase {
     eventType: 'click' | 'visit' | 'signup';
     referrerId: string;
     referredUserId?: string | null;
+    relatedAccountIds?: string[];
     source?: string;
     landingPath?: string;
     userAgentHash?: string;
@@ -677,32 +817,61 @@ export class UnifiedDatabase {
     };
 
     try {
-      if (record.eventType === 'signup' && record.referredUserId && record.referrerId !== record.referredUserId) {
-        const refKey = `${record.referrerId}:${record.referredUserId}`;
-        // First-referrer-wins: keep permanent attribution per referred_user_id
+      if (record.eventType === 'signup' && record.referredUserId) {
+        const candidateIds = this.normalizeCandidateIds(record.referredUserId, input.relatedAccountIds);
+        const candidateUpper = new Set(candidateIds.map((id) => id.toUpperCase()));
+        if (candidateUpper.has(record.referrerId.toUpperCase())) {
+          return record;
+        }
+
+        const storedReferrer = await this.resolveStoredReferrerMysql(this.pool, candidateIds);
+        const placeholders = candidateIds.map(() => '?').join(',');
         const [refRows] = await this.pool.execute<RowDataPacket[]>(
-          'SELECT referrer_id FROM referral_links WHERE referred_user_id = ? LIMIT 1',
-          [record.referredUserId]
+          `SELECT ref_key, referrer_id, referred_user_id FROM referral_links WHERE referred_user_id IN (${placeholders}) LIMIT 1`,
+          candidateIds
         );
-        const authoritativeReferrer = refRows.length > 0 ? String(refRows[0].referrer_id) : record.referrerId;
+
+        const authoritativeReferrer =
+          (refRows.length > 0 ? String(refRows[0].referrer_id) : null) || storedReferrer || record.referrerId;
         record.referrerId = authoritativeReferrer;
 
+        const preferredReferredId =
+          candidateIds.find((id) => !this.isVirtualAccountId(id)) || record.referredUserId;
+        record.referredUserId = preferredReferredId;
+
+        await this.bindAccountAliasesMysql(
+          this.pool,
+          candidateIds,
+          authoritativeReferrer,
+          preferredReferredId,
+          nowIso
+        );
+
         if (refRows.length === 0) {
+          const refKey = `${authoritativeReferrer}:${preferredReferredId}`;
           await this.pool.execute(
             'INSERT INTO referral_links (ref_key, referrer_id, referred_user_id, first_traded_at) VALUES (?, ?, ?, ?)',
-            [refKey, record.referrerId, record.referredUserId, nowIso]
+            [refKey, authoritativeReferrer, preferredReferredId, nowIso]
           );
           await this.pool.execute(
             `INSERT INTO referral_balances (user_id, balance, referrals_count, updated_at)
              VALUES (?, 0, 1, ?)
              ON DUPLICATE KEY UPDATE referrals_count = referrals_count + 1, updated_at = VALUES(updated_at)`,
-            [record.referrerId, nowIso]
+            [authoritativeReferrer, nowIso]
           );
+        } else {
+          const currentReferred = String(refRows[0].referred_user_id);
+          if (this.isVirtualAccountId(currentReferred) && !this.isVirtualAccountId(preferredReferredId)) {
+            await this.pool.execute(
+              'UPDATE referral_links SET ref_key = ?, referred_user_id = ? WHERE ref_key = ?',
+              [`${authoritativeReferrer}:${preferredReferredId}`, preferredReferredId, String(refRows[0].ref_key)]
+            );
+          }
         }
 
         const [existingEvt] = await this.pool.execute<RowDataPacket[]>(
-          'SELECT id FROM referral_events WHERE event_type = ? AND referred_user_id = ? LIMIT 1',
-          ['signup', record.referredUserId]
+          `SELECT id FROM referral_events WHERE event_type = 'signup' AND referred_user_id IN (${placeholders}) LIMIT 1`,
+          candidateIds
         );
         if (existingEvt.length > 0) {
           return record;

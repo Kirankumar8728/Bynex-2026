@@ -253,6 +253,7 @@ interface DatabaseSchema {
   balances: Record<string, BalanceRecord>;
   trades: Record<string, TradeReceipt>;
   referrals: Record<string, ReferralLinkRecord>;
+  referralAccountAliases?: Record<string, string>;
   referralEvents: ReferralEventRecord[];
   withdrawals: LocalWithdrawalRecord[];
   subscribers: EmailSubscriberRecord[];
@@ -304,6 +305,7 @@ const createEmptyDb = (): DatabaseSchema => ({
   balances: {},
   trades: {},
   referrals: {},
+  referralAccountAliases: {},
   referralEvents: [],
   withdrawals: [],
   subscribers: [],
@@ -342,6 +344,7 @@ export class LocalDatabase {
       balances: loaded.balances && typeof loaded.balances === 'object' ? loaded.balances : {},
       trades: loaded.trades && typeof loaded.trades === 'object' ? loaded.trades : {},
       referrals: loaded.referrals && typeof loaded.referrals === 'object' ? loaded.referrals : {},
+      referralAccountAliases: loaded.referralAccountAliases && typeof loaded.referralAccountAliases === 'object' ? loaded.referralAccountAliases : {},
       referralEvents: Array.isArray(loaded.referralEvents) ? loaded.referralEvents : [],
       withdrawals: Array.isArray(loaded.withdrawals)
         ? loaded.withdrawals.map((w) => ({
@@ -409,10 +412,117 @@ export class LocalDatabase {
     return found ? { ...found } : null;
   }
 
+  private isVirtualAccountId(loginId: string): boolean {
+    const upper = loginId.trim().toUpperCase();
+    return upper.startsWith('VRTC') || upper.startsWith('VR') || upper.startsWith('DOT');
+  }
+
+  private normalizeCandidateIds(primaryId?: string | null, relatedIds?: string[]): string[] {
+    const seen = new Set<string>();
+    const result: string[] = [];
+    const add = (raw?: string | null) => {
+      if (typeof raw !== 'string') return;
+      const trimmed = raw.trim().slice(0, 128);
+      if (!trimmed) return;
+      const key = trimmed.toUpperCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      result.push(trimmed);
+    };
+    add(primaryId);
+    if (Array.isArray(relatedIds)) {
+      for (const id of relatedIds.slice(0, 20)) add(id);
+    }
+    return result;
+  }
+
+  private resolveStoredReferrer(candidateIds: string[]): string | null {
+    if (candidateIds.length === 0) return null;
+    const candidateUpper = new Set(candidateIds.map((id) => id.toUpperCase()));
+    const aliases = this.data.referralAccountAliases || {};
+
+    for (const id of candidateIds) {
+      const aliased = aliases[id] || aliases[id.toUpperCase()];
+      if (aliased && !candidateUpper.has(aliased.toUpperCase())) {
+        return aliased;
+      }
+    }
+
+    const linked = Object.values(this.data.referrals).find(
+      (r) =>
+        candidateUpper.has(r.referredUserId.toUpperCase()) &&
+        !candidateUpper.has(r.referrerId.toUpperCase())
+    );
+    if (linked) return linked.referrerId;
+
+    const signupEvt = this.data.referralEvents.find(
+      (e) =>
+        e.eventType === 'signup' &&
+        e.referredUserId &&
+        candidateUpper.has(e.referredUserId.toUpperCase()) &&
+        !candidateUpper.has(e.referrerId.toUpperCase())
+    );
+    return signupEvt ? signupEvt.referrerId : null;
+  }
+
+  private bindAccountAliases(candidateIds: string[], referrerId: string): boolean {
+    if (!referrerId || candidateIds.length === 0) return false;
+    if (!this.data.referralAccountAliases) {
+      this.data.referralAccountAliases = {};
+    }
+    const refUpper = referrerId.toUpperCase();
+    let changed = false;
+    for (const id of candidateIds) {
+      if (id.toUpperCase() === refUpper) continue;
+      if (this.data.referralAccountAliases[id] !== referrerId) {
+        this.data.referralAccountAliases[id] = referrerId;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  async syncReferralAccountAliases(accountIds: string[]): Promise<{ referrerId: string | null }> {
+    return this.runExclusive(async () => {
+      const candidateIds = this.normalizeCandidateIds(null, accountIds);
+      const referrerId = this.resolveStoredReferrer(candidateIds);
+      if (!referrerId) {
+        return { referrerId: null };
+      }
+
+      let dirty = this.bindAccountAliases(candidateIds, referrerId);
+      const candidateUpper = new Set(candidateIds.map((id) => id.toUpperCase()));
+      const preferredRealId = candidateIds.find((id) => !this.isVirtualAccountId(id)) || candidateIds[0];
+
+      const existingEntries = Object.entries(this.data.referrals).filter(
+        ([, r]) => r.referrerId === referrerId && candidateUpper.has(r.referredUserId.toUpperCase())
+      );
+
+      if (existingEntries.length > 0 && preferredRealId) {
+        const [firstKey, firstRec] = existingEntries[0];
+        if (this.isVirtualAccountId(firstRec.referredUserId) && !this.isVirtualAccountId(preferredRealId)) {
+          delete this.data.referrals[firstKey];
+          this.data.referrals[`${referrerId}:${preferredRealId}`] = {
+            referrerId,
+            referredUserId: preferredRealId,
+            firstTradedAt: firstRec.firstTradedAt,
+          };
+          dirty = true;
+        }
+      }
+
+      if (dirty) {
+        await this.persist();
+      }
+      return { referrerId };
+    });
+  }
+
   async trackReferralEvent(input: {
     eventType: 'click' | 'visit' | 'signup';
     referrerId: string;
     referredUserId?: string | null;
+    relatedAccountIds?: string[];
     source?: string;
     landingPath?: string;
     userAgentHash?: string;
@@ -432,30 +542,67 @@ export class LocalDatabase {
         timestamp: nowIso,
       };
 
-      // First-referrer-wins permanent attribution per referredUserId
-      if (record.eventType === 'signup' && record.referredUserId && record.referrerId !== record.referredUserId) {
-        const existingLink = Object.values(this.data.referrals).find(
-          (r) => r.referredUserId === record.referredUserId
+      // First-referrer-wins permanent attribution per human user (collapsing Demo + Real sibling IDs)
+      if (record.eventType === 'signup' && record.referredUserId) {
+        const candidateIds = this.normalizeCandidateIds(record.referredUserId, input.relatedAccountIds);
+        const candidateUpper = new Set(candidateIds.map((id) => id.toUpperCase()));
+
+        // Block self-referrals across any owned account ID
+        if (candidateUpper.has(record.referrerId.toUpperCase())) {
+          return record;
+        }
+
+        const storedReferrer = this.resolveStoredReferrer(candidateIds);
+        const existingEntries = Object.entries(this.data.referrals).filter(([, r]) =>
+          candidateUpper.has(r.referredUserId.toUpperCase())
         );
-        if (existingLink) {
-          record.referrerId = existingLink.referrerId;
+
+        const authoritativeReferrer =
+          existingEntries[0]?.[1]?.referrerId || storedReferrer || record.referrerId;
+        record.referrerId = authoritativeReferrer;
+
+        let aliasOrUpgradeDirty = this.bindAccountAliases(candidateIds, authoritativeReferrer);
+        const preferredReferredId =
+          candidateIds.find((id) => !this.isVirtualAccountId(id)) || record.referredUserId;
+        record.referredUserId = preferredReferredId;
+
+        if (existingEntries.length > 0) {
+          const [firstKey, firstRec] = existingEntries[0];
+          if (
+            this.isVirtualAccountId(firstRec.referredUserId) &&
+            !this.isVirtualAccountId(preferredReferredId)
+          ) {
+            delete this.data.referrals[firstKey];
+            this.data.referrals[`${authoritativeReferrer}:${preferredReferredId}`] = {
+              referrerId: authoritativeReferrer,
+              referredUserId: preferredReferredId,
+              firstTradedAt: firstRec.firstTradedAt,
+            };
+            aliasOrUpgradeDirty = true;
+          }
         } else {
-          const refKey = `${record.referrerId}:${record.referredUserId}`;
+          const refKey = `${authoritativeReferrer}:${preferredReferredId}`;
           this.data.referrals[refKey] = {
-            referrerId: record.referrerId,
-            referredUserId: record.referredUserId,
+            referrerId: authoritativeReferrer,
+            referredUserId: preferredReferredId,
             firstTradedAt: nowIso,
           };
-          const refBal = this.ensureBalanceRecord(record.referrerId);
+          const refBal = this.ensureBalanceRecord(authoritativeReferrer);
           refBal.referralsCount += 1;
           refBal.updatedAt = nowIso;
+          aliasOrUpgradeDirty = true;
         }
+
         const exists = this.data.referralEvents.some(
           (e) =>
             e.eventType === 'signup' &&
-            e.referredUserId === record.referredUserId
+            e.referredUserId &&
+            candidateUpper.has(e.referredUserId.toUpperCase())
         );
         if (exists) {
+          if (aliasOrUpgradeDirty) {
+            await this.persist();
+          }
           return record;
         }
       }
@@ -888,6 +1035,7 @@ export class LocalDatabase {
     buyPrice: number;
     profit: number;
     referrerId: string | null;
+    relatedAccountIds?: string[];
   }): Promise<{ commission: number; awardedTo: string }> {
     return this.runExclusive(async () => {
       const tradeKey = `${input.userId}:${input.contractId}`;
@@ -897,25 +1045,15 @@ export class LocalDatabase {
         throw err;
       }
 
-      // Resolve permanently tagged referrer if client didn't retain localStorage referrerId
-      let effectiveReferrerId =
-        input.referrerId && input.referrerId.trim() && input.referrerId.trim() !== input.userId
-          ? input.referrerId.trim()
-          : null;
+      const candidateIds = this.normalizeCandidateIds(input.userId, input.relatedAccountIds);
+      const candidateUpper = new Set(candidateIds.map((id) => id.toUpperCase()));
 
-      if (!effectiveReferrerId) {
-        const linked = Object.values(this.data.referrals).find(
-          (r) => r.referredUserId === input.userId && r.referrerId !== input.userId
-        );
-        if (linked) {
-          effectiveReferrerId = linked.referrerId;
-        } else {
-          const signupEvt = this.data.referralEvents.find(
-            (e) => e.eventType === 'signup' && e.referredUserId === input.userId && e.referrerId !== input.userId
-          );
-          if (signupEvt) {
-            effectiveReferrerId = signupEvt.referrerId;
-          }
+      // Always prefer permanent server-side attribution (including Demo<->Real sibling accounts)
+      let effectiveReferrerId = this.resolveStoredReferrer(candidateIds);
+      if (!effectiveReferrerId && input.referrerId && input.referrerId.trim()) {
+        const reqRef = input.referrerId.trim();
+        if (!candidateUpper.has(reqRef.toUpperCase())) {
+          effectiveReferrerId = reqRef;
         }
       }
 
@@ -944,11 +1082,12 @@ export class LocalDatabase {
       targetBal.balance = Number((targetBal.balance + commission).toFixed(8));
       targetBal.updatedAt = nowIso;
 
-      if (effectiveReferrerId && effectiveReferrerId !== input.userId) {
-        const existingLink = Object.values(this.data.referrals).find(
-          (r) => r.referredUserId === input.userId
+      if (effectiveReferrerId && !candidateUpper.has(effectiveReferrerId.toUpperCase())) {
+        this.bindAccountAliases(candidateIds, effectiveReferrerId);
+        const existingEntries = Object.entries(this.data.referrals).filter(([, r]) =>
+          candidateUpper.has(r.referredUserId.toUpperCase())
         );
-        if (!existingLink) {
+        if (existingEntries.length === 0) {
           const refKey = `${effectiveReferrerId}:${input.userId}`;
           this.data.referrals[refKey] = {
             referrerId: effectiveReferrerId,
@@ -956,6 +1095,16 @@ export class LocalDatabase {
             firstTradedAt: nowIso,
           };
           targetBal.referralsCount += 1;
+        } else {
+          const [firstKey, firstRec] = existingEntries[0];
+          if (this.isVirtualAccountId(firstRec.referredUserId) && !this.isVirtualAccountId(input.userId)) {
+            delete this.data.referrals[firstKey];
+            this.data.referrals[`${firstRec.referrerId}:${input.userId}`] = {
+              referrerId: firstRec.referrerId,
+              referredUserId: input.userId,
+              firstTradedAt: firstRec.firstTradedAt,
+            };
+          }
         }
       }
 
