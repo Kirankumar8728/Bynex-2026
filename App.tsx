@@ -33,6 +33,12 @@ import { PromoLandingPage } from './components/PromoLandingPage';
 import { ReferralPromotionalKit } from './components/ReferralPromotionalKit';
 import { getPromoCampaignBySlug, PromoCampaign } from './src/data/promoCampaigns';
 import { getInMemoryToken } from './src/services/authService';
+import { usePWAInstall } from './hooks/usePWAInstall';
+import {
+  PWAInstallModal,
+  PWAInstallButton,
+  OfflineIndicator,
+} from './components/PWAInstallModal';
 import {
   WITHDRAW_METHODS,
   WithdrawMethodId,
@@ -80,7 +86,8 @@ import {
   Activity,
   Mail,
   MousePointerClick,
-  UserPlus
+  UserPlus,
+  Download
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -357,6 +364,16 @@ const App: React.FC = () => {
   const [isSyncingAccounts, setIsSyncingAccounts] = useState(false);
   const [dismissedRealBanner, setDismissedRealBanner] = useState(false);
   const [realAccountSetupPrompt, setRealAccountSetupPrompt] = useState<{ message: string } | null>(null);
+  const [showPwaInstallModal, setShowPwaInstallModal] = useState(false);
+  const [pwaPromptTick, setPwaPromptTick] = useState(0);
+  const {
+    isInstallable: isPwaInstallable,
+    isInstalled: isPwaInstalled,
+    isIOS: isPwaIOS,
+    isInIframe: isPwaInIframe,
+    isInstalling: isPwaInstalling,
+    install: triggerPwaInstall,
+  } = usePWAInstall();
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     const saved = localStorage.getItem('theme');
     if (saved) return saved as 'light' | 'dark';
@@ -748,6 +765,61 @@ const App: React.FC = () => {
       window.removeEventListener('OPEN_EMAIL_OPTIN_MODAL', handleOpenOptIn);
     };
   }, [isAdminRoute]);
+
+  // Automatic PWA Installer Popup for new users or whenever the app is not installed
+  useEffect(() => {
+    if (isPwaInstalled) {
+      setShowPwaInstallModal(false);
+      return;
+    }
+
+    if (isAdminRoute || promoSlug || previewPromoCampaign) {
+      return;
+    }
+
+    if (typeof window !== 'undefined') {
+      const sp = new URLSearchParams(window.location.search);
+      if (window.location.pathname.startsWith('/callback') || sp.has('code')) {
+        return;
+      }
+      if (sessionStorage.getItem('bynex_pwa_prompt_dismissed') === '1') {
+        return;
+      }
+    }
+
+    const delayMs = isPwaInstallable ? 900 : 2200;
+    const timer = setTimeout(() => {
+      const anotherModalOpen =
+        showKycModal ||
+        showInAppKycModal ||
+        showDepositPromptModal ||
+        showEmailOptInModal ||
+        showLoginModal ||
+        showDemoWarning;
+
+      if (anotherModalOpen) {
+        setPwaPromptTick((t) => t + 1);
+        return;
+      }
+
+      setShowPwaInstallModal(true);
+    }, delayMs);
+
+    return () => clearTimeout(timer);
+  }, [
+    isPwaInstalled,
+    isPwaInstallable,
+    isAdminRoute,
+    promoSlug,
+    previewPromoCampaign,
+    showKycModal,
+    showInAppKycModal,
+    showDepositPromptModal,
+    showEmailOptInModal,
+    showLoginModal,
+    showDemoWarning,
+    pwaPromptTick,
+  ]);
 
   // Recurring 30-Minute KYC Verification Reminder Popup (checks Real account KYC even while in Demo)
   useEffect(() => {
@@ -3166,6 +3238,26 @@ const App: React.FC = () => {
         isOpen={showInAppKycModal}
         onClose={() => setShowInAppKycModal(false)}
       />
+
+      <PWAInstallModal
+        isOpen={showPwaInstallModal}
+        onClose={() => {
+          setShowPwaInstallModal(false);
+          try {
+            sessionStorage.setItem('bynex_pwa_prompt_dismissed', '1');
+          } catch {
+            // ignore
+          }
+        }}
+        isInstallable={isPwaInstallable}
+        isInstalled={isPwaInstalled}
+        isIOS={isPwaIOS}
+        isInIframe={isPwaInIframe}
+        isInstalling={isPwaInstalling}
+        onInstall={triggerPwaInstall}
+      />
+
+      <OfflineIndicator />
     </>
   );
 
@@ -3230,6 +3322,15 @@ const App: React.FC = () => {
           onSignupClick={signup}
           onResetBalance={resetBalance}
           notificationSlot={<NotificationCenter onOpenEmailOptIn={() => setShowEmailOptInModal(true)} />}
+          installSlot={
+            <PWAInstallButton
+              compact
+              isInstalled={isPwaInstalled}
+              isInstallable={isPwaInstallable}
+              onOpenInstaller={() => setShowPwaInstallModal(true)}
+              onDirectInstall={triggerPwaInstall}
+            />
+          }
         />
 
         {demoUpgradeBanner}
@@ -3611,6 +3712,20 @@ const App: React.FC = () => {
                     {theme === 'dark' ? <Sun className="w-4 h-4 text-yellow-500" /> : <Moon className="w-4 h-4 text-gray-400" />}
                   </button>
                 </div>
+
+                {!isPwaInstalled && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAccountMenu(false);
+                      setShowPwaInstallModal(true);
+                    }}
+                    className="w-full p-3.5 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 rounded-2xl font-black text-xs uppercase flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Install Bynex App</span>
+                  </button>
+                )}
                 
                 {account && (
                   <div className="grid grid-cols-2 gap-2.5">
@@ -3695,6 +3810,12 @@ const App: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-3 sm:gap-4">
+            <PWAInstallButton
+              isInstalled={isPwaInstalled}
+              isInstallable={isPwaInstallable}
+              onOpenInstaller={() => setShowPwaInstallModal(true)}
+              onDirectInstall={triggerPwaInstall}
+            />
             <NotificationCenter onOpenEmailOptIn={() => setShowEmailOptInModal(true)} />
             {!account && (
               <button 
@@ -3980,6 +4101,20 @@ const App: React.FC = () => {
                     {theme === 'dark' ? <Sun className="w-5 h-5 text-yellow-500" /> : <Moon className="w-5 h-5 text-gray-500" />}
                 </button>
               </div>
+
+              {!isPwaInstalled && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAccountMenu(false);
+                    setShowPwaInstallModal(true);
+                  }}
+                  className="w-full p-4 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 rounded-2xl font-black text-xs uppercase flex items-center justify-center gap-2 transition-colors"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Install Bynex App</span>
+                </button>
+              )}
 
               <div className="p-4 bg-white/5 rounded-2xl border border-white/5 space-y-3">
                 <p className="text-[10px] font-black text-gray-500 uppercase">Legal</p>

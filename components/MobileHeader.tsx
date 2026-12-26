@@ -13,6 +13,7 @@ interface MobileHeaderProps {
   onSignupClick?: () => void;
   onResetBalance?: () => void;
   notificationSlot?: React.ReactNode;
+  installSlot?: React.ReactNode;
 }
 
 export const MobileHeader: React.FC<MobileHeaderProps> = ({
@@ -24,6 +25,7 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
   onSignupClick,
   onResetBalance,
   notificationSlot,
+  installSlot,
 }) => {
   return (
     <header className="h-[3.75rem] pt-[env(safe-area-inset-top)] bg-[#141922] border-b border-white/5 px-3 flex items-center justify-between z-[100] flex-shrink-0 w-full select-none">
@@ -47,6 +49,7 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
 
       {/* Account Info, Notifications, Wallet and Profile button */}
       <div className="flex items-center gap-2">
+        {installSlot}
         {notificationSlot}
         {account ? (
           <div className="flex items-center gap-1 bg-[#0b0e14]/50 border border-white/5 px-2 py-1 rounded-xl">
