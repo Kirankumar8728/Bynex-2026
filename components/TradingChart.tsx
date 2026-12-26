@@ -206,6 +206,29 @@ const TradingChart: React.FC<TradingChartProps> = ({
   lastPriceRef.current = lastPrice;
   const candlesRef = useRef<any[]>(candles);
   candlesRef.current = candles;
+  const openPositionsRef = useRef(openPositions);
+  openPositionsRef.current = openPositions;
+  const loadedStreamKeyRef = useRef<string>('');
+  const manualResetPendingRef = useRef<boolean>(false);
+  const isUserPannedRef = useRef<boolean>(false);
+  const isProgrammaticScrollRef = useRef<boolean>(false);
+
+  const handleManualRefresh = useCallback(() => {
+    manualResetPendingRef.current = true;
+    isUserPannedRef.current = false;
+    const chart = chartRef.current;
+    if (chart) {
+      isProgrammaticScrollRef.current = true;
+      try {
+        const targetOffset = openPositionsRef.current.length > 0 ? 150 : 60;
+        chart.setOffsetRightDistance(targetOffset);
+        chart.scrollToRealTime(0);
+      } finally {
+        isProgrammaticScrollRef.current = false;
+      }
+    }
+    forceReload();
+  }, [forceReload]);
 
   // Initialize Chart
   useEffect(() => {
@@ -337,6 +360,14 @@ const TradingChart: React.FC<TradingChartProps> = ({
         resizeObserver.observe(chartContainerRef.current);
       }
 
+      // Track manual horizontal pan/drag so live updates never snap back
+      // @ts-ignore
+      chart.subscribeAction('onScroll', () => {
+        if (!isProgrammaticScrollRef.current) {
+          isUserPannedRef.current = true;
+        }
+      });
+
       // Subscribe to Crosshair updates
       // @ts-ignore
       chart.subscribeAction('onCrosshairChange', (event: any) => {
@@ -411,17 +442,119 @@ const TradingChart: React.FC<TradingChartProps> = ({
     }
   }, [hookLatestCandle]);
 
-  // Synchronize candles into the visual KLineChart instance
+  // Synchronize candles into the visual KLineChart instance without resetting user scroll
   useEffect(() => {
-    if (!chartRef.current) return;
-    
-    if (candles.length > 0) {
-      chartRef.current.applyNewData(candles);
-      setTimeout(() => chartRef.current?.resize(), 50);
-    } else {
-      chartRef.current.clearData();
+    const chart = chartRef.current;
+    if (!chart) return;
+
+    const streamKey = `${underlying_symbol}__${timeframe}`;
+
+    if (candles.length === 0) {
+      loadedStreamKeyRef.current = '';
+      chart.clearData();
+      return;
     }
-  }, [candles]);
+
+    const existingList = chart.getDataList() || [];
+    const isStreamChanged = loadedStreamKeyRef.current !== streamKey;
+    const isManualResetReady = manualResetPendingRef.current && !isLoading;
+
+    if (isStreamChanged && isLoading && existingList.length > 0) {
+      return;
+    }
+
+    const needsFullApply =
+      isStreamChanged ||
+      isManualResetReady ||
+      existingList.length === 0 ||
+      candles.length < existingList.length - 1 ||
+      Number(candles[candles.length - 1].timestamp) < Number(existingList[existingList.length - 1].timestamp);
+
+    if (needsFullApply) {
+      if (isStreamChanged || isManualResetReady) {
+        isUserPannedRef.current = false;
+      }
+      if (isManualResetReady) {
+        manualResetPendingRef.current = false;
+      }
+      const targetOffset = openPositionsRef.current.length > 0 ? 150 : 60;
+      isProgrammaticScrollRef.current = true;
+      try {
+        chart.setOffsetRightDistance(targetOffset);
+        chart.applyNewData(candles);
+      } finally {
+        isProgrammaticScrollRef.current = false;
+      }
+      if (!isLoading) {
+        loadedStreamKeyRef.current = streamKey;
+      }
+      setTimeout(() => chartRef.current?.resize(), 50);
+      return;
+    }
+
+    const chartLastTs = Number(existingList[existingList.length - 1].timestamp);
+    let updateStartIdx = -1;
+    for (let i = candles.length - 1; i >= 0; i--) {
+      const ts = Number(candles[i].timestamp);
+      if (ts === chartLastTs) {
+        updateStartIdx = i;
+        break;
+      }
+      if (ts < chartLastTs) {
+        updateStartIdx = i + 1;
+        break;
+      }
+    }
+    if (updateStartIdx === -1) {
+      updateStartIdx = 0;
+    }
+    if (updateStartIdx >= candles.length) {
+      return;
+    }
+
+    const tailCandles = candles.slice(updateStartIdx);
+    const willAppendNewBar = Number(tailCandles[tailCandles.length - 1].timestamp) > chartLastTs;
+
+    let anchorIdxBefore = -1;
+    let anchorTs = 0;
+    let pxBefore: number | null = null;
+    if (isUserPannedRef.current && willAppendNewBar && existingList.length > 0) {
+      anchorIdxBefore = existingList.length - 1;
+      anchorTs = Number(existingList[anchorIdxBefore].timestamp);
+      const pts = chart.convertToPixel([{ dataIndex: anchorIdxBefore }], { paneId: 'candle_pane' }) as any;
+      const x = Array.isArray(pts) ? pts[0]?.x : pts?.x;
+      if (typeof x === 'number' && Number.isFinite(x)) {
+        pxBefore = x;
+      }
+    }
+
+    for (const bar of tailCandles) {
+      chart.updateData(bar);
+    }
+
+    if (isUserPannedRef.current && willAppendNewBar && pxBefore !== null && anchorIdxBefore >= 0) {
+      const updatedList = chart.getDataList() || [];
+      let anchorIdxAfter = anchorIdxBefore;
+      if (!updatedList[anchorIdxAfter] || Number(updatedList[anchorIdxAfter].timestamp) !== anchorTs) {
+        anchorIdxAfter = updatedList.findIndex((d: any) => Number(d.timestamp) === anchorTs);
+      }
+      if (anchorIdxAfter >= 0) {
+        const ptsAfter = chart.convertToPixel([{ dataIndex: anchorIdxAfter }], { paneId: 'candle_pane' }) as any;
+        const pxAfter = Array.isArray(ptsAfter) ? ptsAfter[0]?.x : ptsAfter?.x;
+        if (typeof pxAfter === 'number' && Number.isFinite(pxAfter)) {
+          const deltaX = pxBefore - pxAfter;
+          if (Math.abs(deltaX) > 0.5) {
+            isProgrammaticScrollRef.current = true;
+            try {
+              chart.scrollByDistance(deltaX, 0);
+            } finally {
+              isProgrammaticScrollRef.current = false;
+            }
+          }
+        }
+      }
+    }
+  }, [candles, underlying_symbol, timeframe, isLoading]);
 
   const activePendingOverlayIdRef = useRef<string | null>(null);
   const previewOverlayIdRef = useRef<string | null>(null);
@@ -1387,7 +1520,14 @@ const TradingChart: React.FC<TradingChartProps> = ({
 
   useEffect(() => {
     if (!chartRef.current) return;
-    chartRef.current.setOffsetRightDistance(openPositions.length > 0 ? 150 : 60);
+    if (!isUserPannedRef.current) {
+      isProgrammaticScrollRef.current = true;
+      try {
+        chartRef.current.setOffsetRightDistance(openPositions.length > 0 ? 150 : 60);
+      } finally {
+        isProgrammaticScrollRef.current = false;
+      }
+    }
     if (openPositions.length === 0) return;
 
     const timer = setInterval(() => {
@@ -1717,7 +1857,7 @@ const TradingChart: React.FC<TradingChartProps> = ({
             window.dispatchEvent(new CustomEvent('SELECT_SYMBOL_DIRECT', { detail: sym }));
           }
         }}
-        onRefresh={forceReload}
+        onRefresh={handleManualRefresh}
         onIndicatorsClick={onIndicatorsClick}
         onDrawingsClick={onDrawingsClick}
         onSettingsClick={onSettingsClick}
@@ -1750,7 +1890,7 @@ const TradingChart: React.FC<TradingChartProps> = ({
             {/* Bottom Center Floating Refresh Button */}
             <div className="absolute bottom-6 left-1/2 -translate-x-1/2 z-20 pointer-events-auto">
               <button
-                onClick={() => forceReload()}
+                onClick={handleManualRefresh}
                 className="p-2.5 bg-[#10141d]/90 hover:bg-[#181f2d] backdrop-blur-md border border-white/10 hover:border-violet-500/40 rounded-full text-gray-300 hover:text-white flex items-center justify-center shadow-xl hover:shadow-violet-500/10 transition-all cursor-pointer group"
                 title="Refresh Chart"
               >
@@ -1918,7 +2058,7 @@ const TradingChart: React.FC<TradingChartProps> = ({
                     <p className="text-[10px] font-bold text-gray-500 uppercase leading-relaxed">{chartError}</p>
                   </div>
                   <button 
-                    onClick={() => forceReload()}
+                    onClick={handleManualRefresh}
                     className="px-6 py-2 bg-red-600 hover:bg-red-700 text-white text-[10px] font-black uppercase tracking-widest rounded-xl transition-all shadow-lg shadow-red-600/10"
                   >
                     Retry connection
