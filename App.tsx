@@ -472,7 +472,14 @@ const App: React.FC = () => {
   }, [accountStatus]);
 
   const filteredOpenPositions = useMemo(() => {
-    return Object.values(openPositions || {}).filter((p: Record<string, unknown>) => p.underlying === selectedSymbol);
+    return Object.values(openPositions || {}).filter((p: Record<string, unknown>) => {
+      if (!p || !p.contract_id) return false;
+      const sym = p.underlying_symbol || p.underlying;
+      if (sym !== selectedSymbol) return false;
+      const isSold = p.is_sold === 1 || p.is_sold === true || p.isSold === true;
+      const status = String(p.status || '').toLowerCase();
+      return !isSold && (!status || status === 'open');
+    });
   }, [openPositions, selectedSymbol]);
 
   const openPositionsList = useMemo(() => {

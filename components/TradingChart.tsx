@@ -1383,41 +1383,152 @@ const TradingChart: React.FC<TradingChartProps> = ({
     };
   }, [drawingMode, barrierEditable, onBarrierChange, barrier, getEffectiveSpot, getBarrierDecimals]);
 
-  // Handle Open Positions drawing
+  const [positionClockTick, setPositionClockTick] = useState(0);
+
   useEffect(() => {
     if (!chartRef.current) return;
+    chartRef.current.setOffsetRightDistance(openPositions.length > 0 ? 150 : 60);
+    if (openPositions.length === 0) return;
 
-    Object.values(positionOverlaysRef.current).forEach(id => {
-      chartRef.current?.removeOverlay(id);
-    });
-    positionOverlaysRef.current = {};
+    const timer = setInterval(() => {
+      setPositionClockTick((t) => (t + 1) % 1000000);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [openPositions.length]);
 
-    openPositions.forEach(pos => {
-      const entryPrice = parseFloat(pos.entry_price || pos.entry_tick || pos.buy_price || pos.entry_spot || pos.barrier || '0');
+  // Handle Open Positions drawing (Start Time, End Time & Entry Spot span)
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+
+    const activeIds = new Set<string>();
+    const dataList = chart.getDataList() || [];
+
+    const getBarIntervalSec = (): number => {
+      if (timeframe.endsWith('t')) {
+        if (dataList.length >= 2) {
+          const sampleCount = Math.min(10, dataList.length - 1);
+          const spanMs =
+            Number(dataList[dataList.length - 1].timestamp) -
+            Number(dataList[dataList.length - 1 - sampleCount].timestamp);
+          if (spanMs > 0) {
+            return Math.max(0.5, Math.min(5, spanMs / (sampleCount * 1000)));
+          }
+        }
+        return 1;
+      }
+      const num = parseInt(timeframe, 10) || 1;
+      if (timeframe.endsWith('h')) return num * 3600;
+      return num * 60;
+    };
+
+    const barIntervalSec = getBarIntervalSec();
+    const intervalMs = barIntervalSec * 1000;
+    const lastIdx = dataList.length - 1;
+    const lastBarTs = lastIdx >= 0 ? Number(dataList[lastIdx].timestamp) : Date.now();
+
+    const toDataIndex = (tsSec: number): number => {
+      const tsMs = tsSec * 1000;
+      if (dataList.length === 0) return 0;
+      if (tsMs >= lastBarTs) {
+        return lastIdx + (tsMs - lastBarTs) / intervalMs;
+      }
+      let lo = 0;
+      let hi = lastIdx;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (Number(dataList[mid].timestamp) <= tsMs) {
+          lo = mid;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      const baseTs = Number(dataList[lo].timestamp);
+      const frac = intervalMs > 0 ? Math.max(-0.5, Math.min(0.99, (tsMs - baseTs) / intervalMs)) : 0;
+      return lo + frac;
+    };
+
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    openPositions.forEach((pos, idx) => {
+      const contractKey = String(pos.contract_id || pos.id || `pos_${idx}`);
+      const entryPrice = parseFloat(
+        String(
+          pos.entry_spot ??
+          pos.entry_tick ??
+          pos.entry_price ??
+          pos.current_spot ??
+          pos.barrier ??
+          '0'
+        )
+      );
       if (!entryPrice || isNaN(entryPrice)) return;
 
       const currentPrice = lastPrice;
-      const contractType = (pos.contract_type || pos.type || 'CALL').toUpperCase();
-      const isCall = contractType === 'CALL' || contractType === 'HIGHER' || contractType === 'TOUCH' || contractType === 'ONETOUCH';
-      const profit = (currentPrice - entryPrice) * (isCall ? 1 : -1);
+      const contractType = String(pos.contract_type || pos.type || 'CALL').toUpperCase();
+      const isCall =
+        contractType === 'CALL' ||
+        contractType === 'HIGHER' ||
+        contractType === 'TOUCH' ||
+        contractType === 'ONETOUCH';
+      const rawProfit = pos.profit !== undefined && pos.profit !== null ? Number(pos.profit) : NaN;
+      const profit = Number.isFinite(rawProfit)
+        ? rawProfit
+        : (currentPrice - entryPrice) * (isCall ? 1 : -1);
 
-      const startTimeSec = pos.date_start || pos.purchase_time || pos.entry_tick_time || Math.floor(Date.now() / 1000);
-      const durationSec = pos.duration || (pos.date_expiry ? Math.max(5, pos.date_expiry - startTimeSec) : 30);
-      const expiryTimeSec = pos.date_expiry || (startTimeSec + durationSec);
+      const startTimeSec = Number(pos.date_start || pos.purchase_time || pos.entry_tick_time || nowSec);
+      const durationSec = Number(
+        pos.duration || (pos.date_expiry ? Math.max(5, Number(pos.date_expiry) - startTimeSec) : 30)
+      );
+      const expiryTimeSec = Number(pos.date_expiry || startTimeSec + durationSec);
+      const remainingSec = Math.max(0, expiryTimeSec - nowSec);
 
-      const id = chartRef.current?.createOverlay({
+      const startDataIndex = toDataIndex(startTimeSec);
+      const expiryDataIndex = toDataIndex(expiryTimeSec);
+
+      activeIds.add(contractKey);
+
+      const overlayPayload = {
         name: 'tradeLine',
         points: [
-          { timestamp: startTimeSec * 1000, value: entryPrice, profit, type: contractType, duration: durationSec } as any,
-          { timestamp: expiryTimeSec * 1000, value: entryPrice } as any
+          { dataIndex: startDataIndex, value: entryPrice },
+          { dataIndex: expiryDataIndex, value: entryPrice },
         ],
-        lock: true
-      });
-      if (id) {
-        positionOverlaysRef.current[pos.id || pos.contract_id] = id as string;
+        extendData: {
+          contractId: contractKey,
+          entryPrice,
+          profit,
+          contractType,
+          durationSec,
+          startTimeSec,
+          expiryTimeSec,
+          remainingSec,
+          tradeIndex: idx,
+        },
+        lock: true,
+      };
+
+      const existingOverlayId = positionOverlaysRef.current[contractKey];
+      if (existingOverlayId && chart.getOverlayById(existingOverlayId)) {
+        chart.overrideOverlay({
+          id: existingOverlayId,
+          ...overlayPayload,
+        });
+      } else {
+        const createdId = chart.createOverlay(overlayPayload);
+        if (createdId) {
+          positionOverlaysRef.current[contractKey] = createdId as string;
+        }
       }
     });
-  }, [openPositions, lastPrice]);
+
+    Object.keys(positionOverlaysRef.current).forEach((key) => {
+      if (!activeIds.has(key)) {
+        chart.removeOverlay(positionOverlaysRef.current[key]);
+        delete positionOverlaysRef.current[key];
+      }
+    });
+  }, [openPositions, lastPrice, candles, timeframe, positionClockTick]);
 
   // Handle Dragging bottom layout panel
   const startDragBottom = (e: React.MouseEvent) => {

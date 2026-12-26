@@ -212,7 +212,7 @@ export const registerCustomOverlays = () => {
     }
   });
 
-  // Trade Line Overlay
+  // Trade Line Overlay (Transparent Start Time, End Time & Entry Span)
   registerOverlay({
     name: 'tradeLine',
     totalStep: 2,
@@ -223,39 +223,142 @@ export const registerCustomOverlays = () => {
       if (coordinates.length === 0 || !overlay.points[0]) return [];
       const maxWidth = Math.max(80, bounding?.width || 300);
       const maxHeight = Math.max(60, bounding?.height || 200);
-      const x1 = Math.max(4, Math.min(maxWidth - 20, coordinates[0].x));
-      const y = coordinates[0].y;
-      const price = overlay.points[0].value ?? 0;
-      const profit = (overlay.points[0] as any).profit ?? 0;
-      const type = (overlay.points[0] as any).type ?? 'TRADE';
-      const duration = (overlay.points[0] as any).duration ?? 30;
+      const ext = (overlay as any).extendData || {};
+
+      const rawX1 = coordinates[0]?.x;
+      const rawX2 = coordinates[1]?.x;
+      const yRaw = coordinates[0]?.y;
+      if (!Number.isFinite(rawX1) || !Number.isFinite(yRaw)) return [];
+
+      const y = Math.max(8, Math.min(maxHeight - 8, yRaw));
+      const price = Number(overlay.points[0].value ?? ext.entryPrice ?? 0);
+      const profit = Number(ext.profit ?? (overlay.points[0] as any).profit ?? 0);
+      const type = String(ext.contractType ?? (overlay.points[0] as any).type ?? 'TRADE').toUpperCase();
+      const duration = Number(ext.durationSec ?? (overlay.points[0] as any).duration ?? 30);
+      const remainingSec = typeof ext.remainingSec === 'number' ? Math.max(0, Math.ceil(ext.remainingSec)) : null;
+      const startTimeSec = Number(ext.startTimeSec || 0);
+      const expiryTimeSec = Number(ext.expiryTimeSec || 0);
+      const tradeIndex = Number(ext.tradeIndex || 0);
       const decimals = precision?.price ?? 2;
 
-      let x2 = coordinates[1]?.x;
-      if (!x2 || x2 <= x1) {
-        // Project upcoming candle end position based on trade duration
-        const estimatedOffset = Math.max(36, Math.min(maxWidth - x1, duration * 3));
-        x2 = Math.min(maxWidth - 6, x1 + estimatedOffset);
+      const formatHms = (sec: number) => {
+        if (!Number.isFinite(sec) || sec <= 0) return '--:--:--';
+        const d = new Date(sec * 1000);
+        const hh = String(d.getHours()).padStart(2, '0');
+        const mm = String(d.getMinutes()).padStart(2, '0');
+        const ss = String(d.getSeconds()).padStart(2, '0');
+        return `${hh}:${mm}:${ss}`;
+      };
+
+      const startTimeLabel = `START ${formatHms(startTimeSec)}`;
+      const endTimeLabel = remainingSec !== null
+        ? `END ${formatHms(expiryTimeSec)} · ${remainingSec}s`
+        : `END ${formatHms(expiryTimeSec)}`;
+
+      const x1 = Math.max(6, Math.min(maxWidth - 26, rawX1));
+      let x2: number;
+      let isEndOffscreenRight = false;
+
+      if (typeof rawX2 === 'number' && Number.isFinite(rawX2) && rawX2 > rawX1 + 2) {
+        if (rawX2 > maxWidth - 6) {
+          x2 = maxWidth - 6;
+          isEndOffscreenRight = true;
+        } else {
+          x2 = Math.max(x1 + 14, rawX2);
+        }
       } else {
-        x2 = Math.max(x1 + 12, Math.min(maxWidth - 6, x2));
+        const estimatedOffset = Math.max(36, Math.min(maxWidth - x1 - 6, duration * 3));
+        x2 = Math.min(maxWidth - 6, x1 + estimatedOffset);
       }
 
-      // Transparent line colors (soft green for profit/call, soft red for loss/put)
-      const lineColor = profit >= 0 ? 'rgba(34, 197, 94, 0.65)' : 'rgba(239, 68, 68, 0.65)';
-      const textColor = profit >= 0 ? '#4ade80' : '#f87171';
-      const dotColor = profit >= 0 ? '#22c55e' : '#ef4444';
+      const isWin = profit >= 0;
+      const lineColor = isWin ? 'rgba(34, 197, 94, 0.58)' : 'rgba(239, 68, 68, 0.58)';
+      const windowFillColor = isWin ? 'rgba(34, 197, 94, 0.045)' : 'rgba(239, 68, 68, 0.045)';
+      const startLineColor = 'rgba(56, 189, 248, 0.45)';
+      const endLineColor = isWin ? 'rgba(34, 197, 94, 0.48)' : 'rgba(245, 158, 11, 0.52)';
+      const textColor = isWin ? '#4ade80' : '#f87171';
+      const dotColor = isWin ? '#22c55e' : '#ef4444';
 
-      const clampedLabelX = Math.max(8, Math.min(maxWidth - 135, x1 + 6));
-      const clampedLabelY = Math.max(16, Math.min(maxHeight - 10, y < 24 ? y + 15 : y - 10));
+      const profitStr = Number.isFinite(profit)
+        ? ` (${profit >= 0 ? '+' : '-'}$${Math.abs(profit).toFixed(2)})`
+        : '';
+      const entryText = `${type} @ ${price.toFixed(decimals)}${profitStr}`;
+      const clampedLabelX = Math.max(8, Math.min(maxWidth - 150, x1 + 8));
+      const clampedLabelY = Math.max(46, Math.min(maxHeight - 10, y < 56 ? y + 16 : y - 10));
 
-      return [
-        // Execution line from present candle to upcoming expiry candle
+      const baseTopY = 8 + (tradeIndex % 2) * 40;
+      const startBadgeW = 92;
+      const endBadgeW = remainingSec !== null ? 122 : 92;
+      const startBadgeX = Math.max(6, Math.min(maxWidth - startBadgeW - 6, x1 + 4));
+      const badgesClose = Math.abs(x2 - x1) < startBadgeW + 14;
+      const endBadgeY = badgesClose ? baseTopY + 21 : baseTopY;
+      const endBadgeX = Math.max(
+        6,
+        Math.min(
+          maxWidth - endBadgeW - 6,
+          isEndOffscreenRight || x2 + endBadgeW + 8 > maxWidth ? x2 - endBadgeW - 4 : x2 + 4
+        )
+      );
+
+      const figures: any[] = [
+        // Subtle transparent shaded trade duration window
+        {
+          type: 'polygon',
+          attrs: {
+            coordinates: [
+              { x: x1, y: 0 },
+              { x: x2, y: 0 },
+              { x: x2, y: maxHeight },
+              { x: x1, y: maxHeight }
+            ]
+          },
+          style: {
+            style: 'fill',
+            color: windowFillColor
+          },
+          ignoreEvent: true
+        },
+        // Transparent vertical line marking trade start time
         {
           type: 'line',
           attrs: {
             coordinates: [
-              { x: x1, y: y },
-              { x: x2, y: y }
+              { x: x1, y: 0 },
+              { x: x1, y: maxHeight }
+            ]
+          },
+          style: {
+            color: startLineColor,
+            size: 1.5,
+            style: 'dashed',
+            dashedValue: [4, 4]
+          },
+          ignoreEvent: true
+        },
+        // Transparent vertical line marking trade end / expiry time
+        {
+          type: 'line',
+          attrs: {
+            coordinates: [
+              { x: x2, y: 0 },
+              { x: x2, y: maxHeight }
+            ]
+          },
+          style: {
+            color: endLineColor,
+            size: 1.5,
+            style: 'dashed',
+            dashedValue: [4, 4]
+          },
+          ignoreEvent: true
+        },
+        // Transparent horizontal span line from start entry spot to end time
+        {
+          type: 'line',
+          attrs: {
+            coordinates: [
+              { x: x1, y },
+              { x: x2, y }
             ]
           },
           style: {
@@ -263,51 +366,127 @@ export const registerCustomOverlays = () => {
             size: 2,
             style: 'dashed',
             dashedValue: [4, 4]
-          }
+          },
+          ignoreEvent: true
         },
         // Execution entry candle dot marker
         {
           type: 'circle',
           attrs: {
             x: x1,
-            y: y,
+            y,
             r: 4
           },
           style: {
             style: 'fill',
             color: dotColor
-          }
+          },
+          ignoreEvent: true
         },
-        // Target expiry candle dot marker
+        // Target expiry candle ring marker
         {
           type: 'circle',
           attrs: {
             x: x2,
-            y: y,
+            y,
             r: 4
           },
           style: {
             style: 'stroke',
             color: dotColor,
             size: 2
-          }
+          },
+          ignoreEvent: true
         },
-        // Floating label with execution details
+        // Start time pill badge
+        {
+          type: 'rect',
+          attrs: {
+            x: startBadgeX,
+            y: baseTopY,
+            width: startBadgeW,
+            height: 17,
+            r: 5
+          },
+          style: {
+            style: 'stroke_fill',
+            color: 'rgba(10, 14, 22, 0.72)',
+            borderColor: 'rgba(56, 189, 248, 0.45)',
+            borderSize: 1
+          },
+          ignoreEvent: true
+        },
+        {
+          type: 'text',
+          attrs: {
+            x: startBadgeX + startBadgeW / 2,
+            y: baseTopY + 8.5,
+            text: startTimeLabel,
+            align: 'center',
+            baseline: 'middle'
+          },
+          style: {
+            color: '#7dd3fc',
+            size: 9,
+            weight: 'bold',
+            family: 'monospace'
+          },
+          ignoreEvent: true
+        },
+        // End time pill badge
+        {
+          type: 'rect',
+          attrs: {
+            x: endBadgeX,
+            y: endBadgeY,
+            width: endBadgeW,
+            height: 17,
+            r: 5
+          },
+          style: {
+            style: 'stroke_fill',
+            color: 'rgba(10, 14, 22, 0.72)',
+            borderColor: isWin ? 'rgba(34, 197, 94, 0.48)' : 'rgba(245, 158, 11, 0.5)',
+            borderSize: 1
+          },
+          ignoreEvent: true
+        },
+        {
+          type: 'text',
+          attrs: {
+            x: endBadgeX + endBadgeW / 2,
+            y: endBadgeY + 8.5,
+            text: isEndOffscreenRight ? `${endTimeLabel} →` : endTimeLabel,
+            align: 'center',
+            baseline: 'middle'
+          },
+          style: {
+            color: isWin ? '#86efac' : '#fcd34d',
+            size: 9,
+            weight: 'bold',
+            family: 'monospace'
+          },
+          ignoreEvent: true
+        },
+        // Floating label with entry price & live P&L
         {
           type: 'text',
           attrs: {
             x: clampedLabelX,
             y: clampedLabelY,
-            text: `${type.toUpperCase()} @ ${price.toFixed(decimals)}`
+            text: entryText
           },
           style: {
             color: textColor,
             size: 10,
             weight: 'bold',
             family: 'monospace'
-          }
+          },
+          ignoreEvent: true
         }
       ];
+
+      return figures;
     }
   });
 
