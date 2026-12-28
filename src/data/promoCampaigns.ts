@@ -73,7 +73,7 @@ export const PROMO_CAMPAIGNS: PromoCampaign[] = [
   {
     slug: 'demo-practice',
     name: '$10,000 Free Demo Practice',
-    kicker: 'Risk-Free Strategy Onboarding',
+    kicker: 'Virtual Practice Onboarding',
     headline: 'Start With $10,000 Virtual Capital Before Going Live',
     subheadline:
       'Practice entries, refine risk sizing, and test chart indicators with refillable virtual funds before activating your Real USD wallet.',

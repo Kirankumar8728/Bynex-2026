@@ -34,6 +34,19 @@ export default defineConfig(({ mode }) => {
           },
         },
       },
+      {
+        name: 'disable-hmr-client-websocket',
+        apply: 'serve',
+        transform(code, id) {
+          if (id.endsWith('/vite/dist/client/client.mjs') || id.endsWith('\\vite\\dist\\client\\client.mjs')) {
+            return code.replace(
+              'transport.connect(createHMRHandler(handleMessage));',
+              '/* HMR disabled in iframe preview */'
+            );
+          }
+          return null;
+        },
+      },
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
@@ -134,7 +147,9 @@ export default defineConfig(({ mode }) => {
       }
     },
     server: {
-      port: 3000
+      port: 3000,
+      hmr: false,
+      ws: false,
     }
   };
 });

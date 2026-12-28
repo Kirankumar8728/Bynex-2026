@@ -240,6 +240,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </div>
         )}
+        {!isCollapsed && (
+          <div className="pt-1 border-t border-white/5 text-center">
+            <p className="text-[9px] font-bold uppercase tracking-[0.16em] text-gray-400">Powered by Deriv</p>
+          </div>
+        )}
       </div>
     </motion.div>
   );

@@ -30,6 +30,7 @@ import { NotificationCenter } from './components/NotificationCenter';
 import { KycVerificationModal } from './components/KycVerificationModal';
 import { NotificationProvider } from './contexts/NotificationContext';
 import { PromoLandingPage } from './components/PromoLandingPage';
+import { PlayStoreInstallPage } from './components/PlayStoreInstallPage';
 import { ReferralPromotionalKit } from './components/ReferralPromotionalKit';
 import { getPromoCampaignBySlug, PromoCampaign } from './src/data/promoCampaigns';
 import { getInMemoryToken } from './src/services/authService';
@@ -128,18 +129,27 @@ const getPromoSlugFromWindow = (): string | null => {
   return querySlug ? querySlug.trim().toLowerCase() : null;
 };
 
+const isInstallRouteFromWindow = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  const p = window.location.pathname.toLowerCase();
+  return p === '/install' || p === '/install/' || p.startsWith('/install/');
+};
+
 const App: React.FC = () => {
   const [isAdminRoute, setIsAdminRoute] = useState(() =>
     typeof window !== 'undefined' && window.location.pathname.toLowerCase().startsWith('/admintrader')
   );
   const [promoSlug, setPromoSlug] = useState<string | null>(() => getPromoSlugFromWindow());
+  const [isInstallRoute, setIsInstallRoute] = useState<boolean>(() => isInstallRouteFromWindow());
   const [previewPromoCampaign, setPreviewPromoCampaign] = useState<PromoCampaign | null>(null);
+  const [previewInstallPage, setPreviewInstallPage] = useState<boolean>(false);
   const [currentView, setCurrentView] = useState<AppView>(AppView.TRADE);
 
   useEffect(() => {
     const onPopState = () => {
       setIsAdminRoute(window.location.pathname.toLowerCase().startsWith('/admintrader'));
       setPromoSlug(getPromoSlugFromWindow());
+      setIsInstallRoute(isInstallRouteFromWindow());
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -821,7 +831,7 @@ const App: React.FC = () => {
       return;
     }
 
-    if (isAdminRoute || promoSlug || previewPromoCampaign) {
+    if (isAdminRoute || promoSlug || previewPromoCampaign || isInstallRoute || previewInstallPage) {
       return;
     }
 
@@ -872,6 +882,8 @@ const App: React.FC = () => {
     isAdminRoute,
     promoSlug,
     previewPromoCampaign,
+    isInstallRoute,
+    previewInstallPage,
     showKycModal,
     showInAppKycModal,
     showDepositPromptModal,
@@ -2008,6 +2020,7 @@ const App: React.FC = () => {
                 void handleCreateOrOpenRealAccount();
               }}
               onPreviewWebPage={(campaign) => setPreviewPromoCampaign(campaign)}
+              onPreviewInstallPage={() => setPreviewInstallPage(true)}
             />
 
             {(userReferralData?.trafficBySource?.length ?? 0) > 0 && (
@@ -3337,6 +3350,46 @@ const App: React.FC = () => {
     );
   }
 
+  if (previewInstallPage || isInstallRoute) {
+    const urlRef =
+      typeof window !== 'undefined'
+        ? (() => {
+            const sp = new URLSearchParams(window.location.search);
+            return sp.get('startapp') || sp.get('ref') || sp.get('referrer') || sp.get('affiliate') || null;
+          })()
+        : null;
+    const effectiveReferrerId = previewInstallPage
+      ? (realAccount?.loginid || null)
+      : (urlRef || (typeof window !== 'undefined' ? localStorage.getItem('desi_ref') : null) || null);
+
+    return (
+      <PlayStoreInstallPage
+        isPreview={previewInstallPage}
+        referrerId={effectiveReferrerId}
+        isInstallable={isPwaInstallable}
+        isInstalled={isPwaInstalled}
+        isIOS={isPwaIOS}
+        isInIframe={isPwaInIframe}
+        isInstalling={isPwaInstalling}
+        onInstall={triggerPwaInstall}
+        onSignup={signup}
+        onEnterTerminal={() => {
+          setPreviewInstallPage(false);
+          if (isInstallRoute) {
+            window.history.pushState({}, '', '/');
+            setIsInstallRoute(false);
+          }
+          setCurrentView(AppView.TRADE);
+        }}
+        onClosePreview={
+          previewInstallPage
+            ? () => setPreviewInstallPage(false)
+            : undefined
+        }
+      />
+    );
+  }
+
   const activePromoCampaign = previewPromoCampaign || (promoSlug ? getPromoCampaignBySlug(promoSlug) : null);
   if (activePromoCampaign) {
     return (
@@ -3478,9 +3531,9 @@ const App: React.FC = () => {
           ) : (
             <div className="p-4 space-y-4">
               {renderContent()}
-              <div className="py-6 text-center opacity-40">
-                <p className="text-[9px] font-black uppercase tracking-[0.15em]">Powered by Deriv</p>
-                <p className="text-[7px] font-bold uppercase tracking-widest mt-0.5">Secure Mobile Channel • 18+</p>
+              <div className="py-6 text-center text-gray-400">
+                <p className="text-[10px] font-black uppercase tracking-[0.15em] text-gray-300">Powered by Deriv</p>
+                <p className="text-[9px] font-bold uppercase tracking-widest mt-0.5 text-gray-500">Secure Mobile Channel • 18+ • Trading involves risk</p>
               </div>
             </div>
           )}
@@ -3921,9 +3974,9 @@ const App: React.FC = () => {
         <main className={`flex-1 relative ${currentView === AppView.TRADE ? 'overflow-hidden flex flex-col' : 'overflow-y-auto pb-20'}`}>
           {renderContent()}
           {currentView !== AppView.TRADE && (
-            <div className="py-8 text-center opacity-40">
-              <p className="text-[9px] font-black uppercase tracking-[0.25em] text-white/40">Powered by Deriv Secure Websocket Integration</p>
-              <p className="text-[8px] font-bold uppercase tracking-widest mt-1 text-white/30">Secure Financial Stream • 18+ • Responsible Trading</p>
+            <div className="py-8 text-center">
+              <p className="text-[10px] font-black uppercase tracking-[0.22em] text-gray-300">Powered by Deriv</p>
+              <p className="text-[9px] font-bold uppercase tracking-widest mt-1 text-gray-500">Independent Interface • 18+ • Trading involves risk of loss</p>
             </div>
           )}
         </main>
@@ -4185,9 +4238,9 @@ const App: React.FC = () => {
                 <p className="text-[10px] font-black text-gray-500 uppercase">Legal</p>
                 <button onClick={() => { setCurrentView(AppView.PRIVACY); setShowAccountMenu(false); }} className="w-full text-left text-sm font-bold text-gray-300 hover:text-white transition-colors">Privacy Policy</button>
                 <button onClick={() => { setCurrentView(AppView.TERMS); setShowAccountMenu(false); }} className="w-full text-left text-sm font-bold text-gray-300 hover:text-white transition-colors">Terms & Conditions</button>
-                <div className="pt-6 text-center opacity-20">
-                  <p className="text-[8px] font-black uppercase tracking-[0.2em]">Powered by Deriv</p>
-                  <p className="text-[7px] font-bold uppercase tracking-widest mt-1">Secure Trading • 18+</p>
+                <div className="pt-4 text-center border-t border-white/5">
+                  <p className="text-[9px] font-black uppercase tracking-[0.18em] text-gray-300">Powered by Deriv</p>
+                  <p className="text-[8px] font-bold uppercase tracking-widest mt-1 text-gray-500">Independent App • 18+ • Trading involves risk</p>
                 </div>
               </div>
 

@@ -10,6 +10,7 @@ import {
   Info,
   Loader2,
   Share2,
+  Smartphone,
   X,
 } from 'lucide-react';
 import { PROMO_CAMPAIGNS, PromoCampaign } from '../src/data/promoCampaigns';
@@ -19,14 +20,16 @@ interface ReferralPromotionalKitProps {
   realAccountId: string | null;
   onRequireRealAccount?: () => void;
   onPreviewWebPage: (campaign: PromoCampaign) => void;
+  onPreviewInstallPage?: () => void;
 }
 
 export const ReferralPromotionalKit: React.FC<ReferralPromotionalKitProps> = ({
   realAccountId,
   onRequireRealAccount,
   onPreviewWebPage,
+  onPreviewInstallPage,
 }) => {
-  const [activeSubTab, setActiveSubTab] = useState<'calculator' | 'pages' | 'images'>('calculator');
+  const [activeSubTab, setActiveSubTab] = useState<'calculator' | 'install' | 'pages' | 'images'>('calculator');
 
   // Interactive Calculator State
   const [referredUsers, setReferredUsers] = useState<number>(25);
@@ -53,6 +56,16 @@ export const ReferralPromotionalKit: React.FC<ReferralPromotionalKitProps> = ({
     const code = realAccountId || 'YOUR_CR_ID';
     return `${origin}/promo/${slug}?startapp=${encodeURIComponent(code)}`;
   };
+
+  const installPageUrl = realAccountId
+    ? `${origin}/install?startapp=${encodeURIComponent(realAccountId)}`
+    : `${origin}/install?startapp=YOUR_CR_ID`;
+
+  const installButtonUrl = realAccountId
+    ? `${origin}/?startapp=${encodeURIComponent(realAccountId)}&install=1`
+    : `${origin}/?startapp=YOUR_CR_ID&install=1`;
+
+  const installShareCaption = `Install the Bynex Trader app (powered by Deriv) directly on your phone or desktop in one tap: ${installPageUrl}`;
 
   const handleCopy = async (text: string, key: string) => {
     try {
@@ -149,9 +162,10 @@ export const ReferralPromotionalKit: React.FC<ReferralPromotionalKitProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-black/40 border border-white/10 rounded-xl self-start sm:self-auto">
+          <div className="flex items-center gap-1 p-1 bg-black/40 border border-white/10 rounded-xl self-start sm:self-auto overflow-x-auto max-w-full no-scrollbar">
             {[
               { id: 'calculator' as const, label: 'Earnings Calculator', icon: Calculator },
+              { id: 'install' as const, label: 'App Install Page', icon: Smartphone },
               { id: 'pages' as const, label: `Web Pages (${PROMO_CAMPAIGNS.length})`, icon: ExternalLink },
               { id: 'images' as const, label: `Promo Images (${PROMO_CAMPAIGNS.length})`, icon: ImageIcon },
             ].map((tab) => {
@@ -164,7 +178,9 @@ export const ReferralPromotionalKit: React.FC<ReferralPromotionalKitProps> = ({
                   onClick={() => setActiveSubTab(tab.id)}
                   className={`px-3 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
                     active
-                      ? 'bg-red-600 text-white'
+                      ? tab.id === 'install'
+                        ? 'bg-[#01875f] text-white'
+                        : 'bg-red-600 text-white'
                       : 'text-gray-400 hover:text-white'
                   }`}
                 >
@@ -368,7 +384,168 @@ export const ReferralPromotionalKit: React.FC<ReferralPromotionalKitProps> = ({
           </div>
         )}
 
-        {/* SUB-TAB 2: 6 HIGH-CONVERTING REGISTRATION WEB PAGES */}
+        {/* SUB-TAB 2: GOOGLE PLAY STYLE PWA INSTALL PAGE */}
+        {activeSubTab === 'install' && (
+          <div className="space-y-4 pt-2 border-t border-white/10">
+            {!realAccountId && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
+                <span>
+                  Preview your Google Play–style app install page below. Activate or switch to your Real account to embed your <code className="font-mono">CR</code> referral ID into the Install button.
+                </span>
+                {onRequireRealAccount && (
+                  <button
+                    type="button"
+                    onClick={onRequireRealAccount}
+                    className="px-3 py-1 rounded-lg bg-amber-500 text-black font-bold text-[11px] whitespace-nowrap shrink-0"
+                  >
+                    Activate Real Account
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="bg-[#131314] border border-white/10 rounded-2xl p-5 sm:p-6 space-y-5">
+              {/* Store-style preview header */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+                <div className="flex items-start gap-4 min-w-0">
+                  <img
+                    src="/pwa-192x192.png"
+                    alt="Bynex Trader App Icon"
+                    className="w-16 h-16 rounded-2xl border border-white/10 shadow-lg shrink-0 object-cover"
+                  />
+                  <div className="min-w-0 space-y-1">
+                    <h4 className="text-lg font-bold text-white leading-tight">
+                      Bynex Trader — App Install Page
+                    </h4>
+                    <p className="text-xs font-semibold text-[#00c88c]">
+                      Powered by Deriv
+                    </p>
+                    <p className="text-xs text-[#9aa0a6]">
+                      2.4 MB · 18+ · Android, iOS &amp; Desktop PWA
+                      {realAccountId ? ` · Partner ID: ${realAccountId}` : ''}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onPreviewInstallPage?.()}
+                    className="px-4 py-2.5 rounded-lg bg-[#01875f] hover:bg-[#00a173] text-xs font-bold text-white flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>Preview Install Page</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!realAccountId && onRequireRealAccount) {
+                        onRequireRealAccount();
+                        return;
+                      }
+                      void handleCopy(installPageUrl, 'install_page_url');
+                    }}
+                    className="px-4 py-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                  >
+                    {copiedKey === 'install_page_url' ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[#00c88c]" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedKey === 'install_page_url' ? 'Copied Page Link' : 'Copy Page Link'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Embedded links breakdown */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-4 border-t border-white/10">
+                <div className="bg-[#1b1c1f] border border-white/10 rounded-xl p-3.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-[#9aa0a6]">
+                      Shareable Store Page URL
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!realAccountId && onRequireRealAccount) {
+                          onRequireRealAccount();
+                          return;
+                        }
+                        void handleCopy(installPageUrl, 'install_page_inline');
+                      }}
+                      className="text-[11px] font-semibold text-[#00c88c] hover:underline"
+                    >
+                      {copiedKey === 'install_page_inline' ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                  <p className="text-[11px] font-mono text-white break-all">{installPageUrl}</p>
+                </div>
+
+                <div className="bg-[#1b1c1f] border border-white/10 rounded-xl p-3.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-[#9aa0a6]">
+                      Install Button Embedded Referral Link
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!realAccountId && onRequireRealAccount) {
+                          onRequireRealAccount();
+                          return;
+                        }
+                        void handleCopy(installButtonUrl, 'install_btn_inline');
+                      }}
+                      className="text-[11px] font-semibold text-[#00c88c] hover:underline"
+                    >
+                      {copiedKey === 'install_btn_inline' ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                  <p className="text-[11px] font-mono text-[#d2e3fc] break-all">{installButtonUrl}</p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <p className="text-xs text-[#9aa0a6] max-w-xl">
+                  When visitors tap <strong className="text-white">Install</strong> on this page, your referral ID is embedded in both the Install button link and the dynamic PWA launch manifest, so opening the installed app keeps them tagged to your account.
+                </p>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!realAccountId && onRequireRealAccount) {
+                        onRequireRealAccount();
+                        return;
+                      }
+                      window.location.href = `https://wa.me/?text=${encodeURIComponent(installShareCaption)}`;
+                    }}
+                    className="px-3.5 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>WhatsApp</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!realAccountId && onRequireRealAccount) {
+                        onRequireRealAccount();
+                        return;
+                      }
+                      const text = 'Install the Bynex Trader app (powered by Deriv) directly on your phone or desktop in one tap:';
+                      window.location.href = `https://t.me/share/url?url=${encodeURIComponent(installPageUrl)}&text=${encodeURIComponent(text)}`;
+                    }}
+                    className="px-3.5 py-2 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>Telegram</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* SUB-TAB 3: 6 HIGH-CONVERTING REGISTRATION WEB PAGES */}
         {activeSubTab === 'pages' && (
           <div className="space-y-3 pt-2 border-t border-white/10">
             {!realAccountId && (

@@ -326,6 +326,51 @@ async function startServer() {
     });
   });
 
+  app.get("/api/pwa-manifest", (req: express.Request, res: express.Response) => {
+    const rawRef =
+      typeof req.query.startapp === 'string'
+        ? req.query.startapp
+        : typeof req.query.ref === 'string'
+        ? req.query.ref
+        : '';
+    const cleanRef = rawRef.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+    const startUrl = cleanRef ? `/?startapp=${encodeURIComponent(cleanRef)}` : '/';
+
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.json({
+      id: '/',
+      name: 'Bynex Trader',
+      short_name: 'Bynex',
+      description: 'Independent options & chart trading terminal powered by Deriv API.',
+      theme_color: '#07090e',
+      background_color: '#07090e',
+      display: 'standalone',
+      start_url: startUrl,
+      scope: '/',
+      icons: [
+        {
+          src: '/pwa-192x192.png',
+          sizes: '192x192',
+          type: 'image/png',
+          purpose: 'any',
+        },
+        {
+          src: '/pwa-512x512.png',
+          sizes: '512x512',
+          type: 'image/png',
+          purpose: 'any',
+        },
+        {
+          src: '/pwa-maskable-512x512.png',
+          sizes: '512x512',
+          type: 'image/png',
+          purpose: 'maskable',
+        },
+      ],
+    });
+  });
+
   // ============================================================================
   // Hidden /admintrader Authentication & Overview Routes
   // ============================================================================
@@ -1959,7 +2004,7 @@ async function startServer() {
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: "spa",
     });
     app.use(vite.middlewares);
