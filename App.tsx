@@ -448,9 +448,7 @@ const App: React.FC = () => {
     kycState,
     isPoiVerified,
     isPoaVerified,
-    profileCompletion,
     kycLinks,
-    refreshKycLinks,
     isAccountStatusLoading,
     sellErrors,
     error,
@@ -2333,47 +2331,39 @@ const App: React.FC = () => {
           {
             key: 'poi',
             label: t.itemPoi,
-            completed: profileCompletion.poi,
             href: kycLinks.poiUrl,
           },
           {
             key: 'poa',
             label: t.itemPoa,
-            completed: profileCompletion.poa,
             href: kycLinks.poaUrl,
           },
           {
             key: 'personalDetails',
             label: t.itemPersonalDetails,
-            completed: profileCompletion.personalDetails,
             href: kycLinks.personalDetailsUrl,
           },
           {
             key: 'homeAddress',
             label: t.itemHomeAddress,
-            completed: profileCompletion.homeAddress,
             href: kycLinks.homeAddressUrl,
           },
           {
             key: 'additionalInformation',
             label: t.itemAdditionalInfo,
-            completed: profileCompletion.additionalInformation,
             href: kycLinks.additionalInformationUrl,
           },
           {
             key: 'taxInformation',
             label: t.itemTaxInfo,
-            completed: profileCompletion.taxInformation,
             href: kycLinks.taxInformationUrl,
           },
           {
             key: 'financialAssessment',
             label: t.itemFinancialAssessment,
-            completed: profileCompletion.financialAssessment,
             href: kycLinks.financialAssessmentUrl,
           },
         ];
-        const completedChecklistCount = profileChecklistItems.filter((item) => item.completed).length;
 
         return (
           <div className="p-6 space-y-6">
@@ -2634,35 +2624,16 @@ const App: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Deriv Profile & Compliance Checklist (Live Completion Status + Direct Links) */}
+                {/* Deriv Profile & Verification Checklist (Titles & Complete Actions Only) */}
                 <div className="p-5 bg-[#141922] rounded-3xl border border-white/10 space-y-3.5 shadow-lg">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h3 className="text-xs font-black uppercase text-white tracking-wider flex items-center gap-2">
-                        <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                        <span>{t.profileChecklistTitle}</span>
-                      </h3>
-                      <p className="text-[11px] text-gray-400 mt-1">
-                        {t.profileChecklistSubtitle}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="text-[11px] font-mono font-bold tabular-nums text-gray-300">
-                        {completedChecklistCount} / {profileChecklistItems.length} {t.completedBadge}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void refreshAccountStatus();
-                          void refreshKycLinks();
-                        }}
-                        disabled={isAccountStatusLoading}
-                        className="px-3 py-1.5 bg-white/5 hover:bg-white/10 disabled:opacity-50 border border-white/10 rounded-xl text-[10px] font-black uppercase tracking-wider text-gray-200 transition-colors flex items-center gap-1.5"
-                      >
-                        <RefreshCw className={`w-3 h-3 ${isAccountStatusLoading ? 'animate-spin' : ''}`} />
-                        <span>{isAccountStatusLoading ? t.checkingStatus : t.recheckStatus}</span>
-                      </button>
-                    </div>
+                  <div>
+                    <h3 className="text-xs font-black uppercase text-white tracking-wider flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                      <span>{t.profileChecklistTitle}</span>
+                    </h3>
+                    <p className="text-[11px] text-gray-400 mt-1">
+                      {t.profileChecklistSubtitle}
+                    </p>
                   </div>
 
                   <div className="divide-y divide-white/5 border border-white/10 rounded-2xl bg-[#0d1118] overflow-hidden">
@@ -2671,43 +2642,17 @@ const App: React.FC = () => {
                         key={item.key}
                         className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-white/[0.02] transition-colors"
                       >
-                        <div className="flex items-center gap-3 min-w-0">
-                          {item.completed ? (
-                            <CheckCircle2
-                              className="w-5 h-5 text-emerald-400 shrink-0"
-                              aria-label={t.completedBadge}
-                            />
-                          ) : (
-                            <AlertCircle
-                              className="w-5 h-5 text-amber-400 shrink-0"
-                              aria-label={t.actionRequiredBadge}
-                            />
-                          )}
-                          <div className="min-w-0">
-                            <p className="text-xs sm:text-sm font-bold text-white truncate">
-                              {item.label}
-                            </p>
-                            <p
-                              className={`text-[10px] font-semibold uppercase tracking-wider ${
-                                item.completed ? 'text-emerald-400' : 'text-amber-400'
-                              }`}
-                            >
-                              {item.completed ? t.completedBadge : t.actionRequiredBadge}
-                            </p>
-                          </div>
-                        </div>
+                        <p className="text-xs sm:text-sm font-bold text-white truncate min-w-0">
+                          {item.label}
+                        </p>
 
                         <a
                           href={item.href}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className={`px-3 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 shrink-0 transition-colors whitespace-nowrap ${
-                            item.completed
-                              ? 'bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 text-emerald-300'
-                              : 'bg-red-600 hover:bg-red-500 text-white shadow-sm shadow-red-600/20'
-                          }`}
+                          className="px-3 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white shadow-sm shadow-red-600/20 text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 shrink-0 transition-colors whitespace-nowrap"
                         >
-                          <span>{item.completed ? t.openAction : t.completeAction}</span>
+                          <span>{t.completeAction}</span>
                           <ExternalLink className="w-3 h-3 shrink-0" />
                         </a>
                       </div>
