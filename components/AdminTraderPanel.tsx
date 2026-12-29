@@ -27,7 +27,11 @@ import {
 import { format } from 'date-fns';
 import { PartnerVerificationPanel } from './PartnerVerificationPanel';
 import { getWithdrawMethodLabel, isRecommendedWithdrawMethod } from '../src/data/withdrawMethods';
-import { DEFAULT_CASHIER_LINKS } from '../src/services/derivApiService';
+import {
+  DEFAULT_CASHIER_LINKS,
+  DEFAULT_POA_KYC_URL,
+  DEFAULT_POI_KYC_URL,
+} from '../src/services/derivApiService';
 
 interface AdminAuthStatus {
   envConfigured: boolean;
@@ -259,8 +263,8 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
   }>({ pushSubscribers: 0, emailSubscribers: 0, realTraderPush: 0 });
 
   // Configurable KYC links (POI & POA)
-  const [kycPoiUrlInput, setKycPoiUrlInput] = useState('https://app.deriv.com/account/proof-of-identity');
-  const [kycPoaUrlInput, setKycPoaUrlInput] = useState('https://app.deriv.com/account/proof-of-address');
+  const [kycPoiUrlInput, setKycPoiUrlInput] = useState(DEFAULT_POI_KYC_URL);
+  const [kycPoaUrlInput, setKycPoaUrlInput] = useState(DEFAULT_POA_KYC_URL);
   const [kycLinksUpdatedInfo, setKycLinksUpdatedInfo] = useState<{ updatedAt?: string | null; updatedBy?: string | null }>({});
   const [savingKycLinks, setSavingKycLinks] = useState(false);
 
@@ -743,8 +747,8 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
   };
 
   const handleResetDefaultKycLinks = () => {
-    setKycPoiUrlInput('https://app.deriv.com/account/proof-of-identity');
-    setKycPoaUrlInput('https://app.deriv.com/account/proof-of-address');
+    setKycPoiUrlInput(DEFAULT_POI_KYC_URL);
+    setKycPoaUrlInput(DEFAULT_POA_KYC_URL);
   };
 
   const handleSaveCashierLinks = async (e: React.FormEvent) => {
@@ -2153,7 +2157,7 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
                   required
                   value={kycPoiUrlInput}
                   onChange={(e) => setKycPoiUrlInput(e.target.value)}
-                  placeholder="https://app.deriv.com/account/proof-of-identity"
+                  placeholder="https://home.deriv.com/dashboard/profile/kyc/poi"
                   className="w-full bg-[#090d14] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white font-mono outline-none focus:border-red-500/60"
                 />
               </div>
@@ -2180,7 +2184,7 @@ export const AdminTraderPanel: React.FC<{ onExitToApp: () => void }> = ({ onExit
                   required
                   value={kycPoaUrlInput}
                   onChange={(e) => setKycPoaUrlInput(e.target.value)}
-                  placeholder="https://app.deriv.com/account/proof-of-address"
+                  placeholder="https://home.deriv.com/dashboard/profile/kyc/poa"
                   className="w-full bg-[#090d14] border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white font-mono outline-none focus:border-red-500/60"
                 />
               </div>

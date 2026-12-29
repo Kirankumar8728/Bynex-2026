@@ -25,6 +25,8 @@ import {
   PaymentAgent,
   DEFAULT_POI_KYC_URL,
   DEFAULT_POA_KYC_URL,
+  ProfileLinksConfig,
+  DEFAULT_PROFILE_LINKS,
   CashierRedirectLinks,
   DEFAULT_CASHIER_LINKS,
   isDemoAccount,
@@ -100,14 +102,14 @@ const useProvideDeriv = () => {
   const [isRealAccountStatusLoading, setIsRealAccountStatusLoading] = useState(false);
   const [kycAuthStatus, setKycAuthStatus] = useState<any>(null);
   const [accountSettings, setAccountSettings] = useState<any>(null);
+  const [realAccountSettings, setRealAccountSettings] = useState<any>(null);
+  const [financialAssessment, setFinancialAssessment] = useState<any>(null);
+  const [realFinancialAssessment, setRealFinancialAssessment] = useState<any>(null);
   const [residenceList, setResidenceList] = useState<any[]>([]);
   const [isKycLoading, setIsKycLoading] = useState(false);
   const [kycError, setKycError] = useState<string | null>(null);
   const [kycErrorCode, setKycErrorCode] = useState<string | null>(null);
-  const [kycLinks, setKycLinks] = useState<{ poiUrl: string; poaUrl: string }>({
-    poiUrl: DEFAULT_POI_KYC_URL,
-    poaUrl: DEFAULT_POA_KYC_URL,
-  });
+  const [kycLinks, setKycLinks] = useState<ProfileLinksConfig>(DEFAULT_PROFILE_LINKS);
   const [cashierLinks, setCashierLinks] = useState<CashierRedirectLinks>(DEFAULT_CASHIER_LINKS);
   const [availableCurrencies, setAvailableCurrencies] = useState<string[]>([
     'USD', 'EUR', 'GBP', 'AUD', 'BTC', 'ETH', 'LTC', 'eUSDT', 'tUSDT', 'USDC', 'XRP'
@@ -522,6 +524,8 @@ const useProvideDeriv = () => {
         socket.send(JSON.stringify({ transaction: 1, subscribe: 1, req_id: nextReqId() }));
         setIsAccountStatusLoading(true);
         socket.send(JSON.stringify({ get_account_status: 1, req_id: nextReqId() }));
+        socket.send(JSON.stringify({ get_settings: 1, req_id: nextReqId() }));
+        socket.send(JSON.stringify({ get_financial_assessment: 1, req_id: nextReqId() }));
         requestProfitTable({ force: true, showLoading: false });
         requestStatement(50, true);
         socket.send(JSON.stringify({ proposal_open_contract: 1, subscribe: 1, req_id: nextReqId() }));
@@ -715,6 +719,8 @@ const useProvideDeriv = () => {
             data.echo_req?.kyc_auth_status ||
             data.msg_type === 'get_settings' ||
             data.echo_req?.get_settings ||
+            data.msg_type === 'get_financial_assessment' ||
+            data.echo_req?.get_financial_assessment ||
             data.msg_type === 'residence_list' ||
             data.echo_req?.residence_list
           ) {
@@ -802,6 +808,15 @@ const useProvideDeriv = () => {
             break;
           case 'get_settings':
             setAccountSettings(data.get_settings);
+            if (!isDemoAccount(connectedAccountIdRef.current || undefined)) {
+              setRealAccountSettings(data.get_settings);
+            }
+            break;
+          case 'get_financial_assessment':
+            setFinancialAssessment(data.get_financial_assessment);
+            if (!isDemoAccount(connectedAccountIdRef.current || undefined)) {
+              setRealFinancialAssessment(data.get_financial_assessment);
+            }
             break;
           case 'residence_list':
             if (Array.isArray(data.residence_list)) {
@@ -1732,9 +1747,16 @@ const useProvideDeriv = () => {
       });
       if (!res.ok) return;
       const json = await res.json();
-      const safePoi = validateSafeHttpsUrl(json?.poiUrl) || DEFAULT_POI_KYC_URL;
-      const safePoa = validateSafeHttpsUrl(json?.poaUrl) || DEFAULT_POA_KYC_URL;
-      setKycLinks({ poiUrl: safePoi, poaUrl: safePoa });
+      setKycLinks({
+        poiUrl: validateSafeHttpsUrl(json?.poiUrl) || DEFAULT_PROFILE_LINKS.poiUrl,
+        poaUrl: validateSafeHttpsUrl(json?.poaUrl) || DEFAULT_PROFILE_LINKS.poaUrl,
+        personalDetailsUrl: validateSafeHttpsUrl(json?.personalDetailsUrl) || DEFAULT_PROFILE_LINKS.personalDetailsUrl,
+        homeAddressUrl: validateSafeHttpsUrl(json?.homeAddressUrl) || DEFAULT_PROFILE_LINKS.homeAddressUrl,
+        additionalInformationUrl: validateSafeHttpsUrl(json?.additionalInformationUrl) || DEFAULT_PROFILE_LINKS.additionalInformationUrl,
+        taxInformationUrl: validateSafeHttpsUrl(json?.taxInformationUrl) || DEFAULT_PROFILE_LINKS.taxInformationUrl,
+        financialAssessmentUrl: validateSafeHttpsUrl(json?.financialAssessmentUrl) || DEFAULT_PROFILE_LINKS.financialAssessmentUrl,
+        helpCentreUrl: validateSafeHttpsUrl(json?.helpCentreUrl) || DEFAULT_PROFILE_LINKS.helpCentreUrl,
+      });
     } catch {
       // keep existing fallback URLs
     }
@@ -1794,6 +1816,8 @@ const useProvideDeriv = () => {
       setIsAccountStatusLoading(true);
       setIsRealAccountStatusLoading(true);
       authWs.current.send(JSON.stringify({ get_account_status: 1, req_id: nextReqId() }));
+      authWs.current.send(JSON.stringify({ get_settings: 1, req_id: nextReqId() }));
+      authWs.current.send(JSON.stringify({ get_financial_assessment: 1, req_id: nextReqId() }));
       return realAccountStatus;
     }
 
@@ -1801,7 +1825,7 @@ const useProvideDeriv = () => {
     if (!force && realKycFetchInFlightRef.current === realLoginId) {
       return realAccountStatus;
     }
-    if (!force && now - lastRealKycFetchedAtRef.current < 15000 && realAccountStatus) {
+    if (!force && now - lastRealKycFetchedAtRef.current < 15000 && realAccountStatus && realAccountSettings) {
       return realAccountStatus;
     }
 
@@ -1810,10 +1834,15 @@ const useProvideDeriv = () => {
 
     try {
       const wsUrl = await getOtpUrl(realLoginId, token);
-      const fetched = await new Promise<any>((resolve) => {
+      const fetched = await new Promise<{ status: any; settings: any; assessment: any } | null>((resolve) => {
         let settled = false;
         let tempWs: WebSocket | null = null;
-        const finish = (val: any) => {
+        let statusVal: any = null;
+        let settingsVal: any = null;
+        let assessmentVal: any = null;
+        let pendingCount = 3;
+
+        const finish = (val: { status: any; settings: any; assessment: any } | null) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
@@ -1833,11 +1862,23 @@ const useProvideDeriv = () => {
           resolve(val);
         };
 
-        const timer = setTimeout(() => finish(null), 9000);
+        const checkDone = () => {
+          pendingCount -= 1;
+          if (pendingCount <= 0) {
+            finish({ status: statusVal, settings: settingsVal, assessment: assessmentVal });
+          }
+        };
+
+        const timer = setTimeout(
+          () => finish(statusVal || settingsVal || assessmentVal ? { status: statusVal, settings: settingsVal, assessment: assessmentVal } : null),
+          9000
+        );
         tempWs = new WebSocket(wsUrl);
         tempWs.onopen = () => {
           try {
             tempWs?.send(JSON.stringify({ get_account_status: 1, req_id: 9001 }));
+            tempWs?.send(JSON.stringify({ get_settings: 1, req_id: 9002 }));
+            tempWs?.send(JSON.stringify({ get_financial_assessment: 1, req_id: 9003 }));
           } catch {
             finish(null);
           }
@@ -1846,23 +1887,36 @@ const useProvideDeriv = () => {
           try {
             const payload = JSON.parse(evt.data);
             if (payload?.msg_type === 'get_account_status' && payload?.get_account_status) {
-              finish(payload.get_account_status);
+              statusVal = payload.get_account_status;
+              checkDone();
+            } else if (payload?.msg_type === 'get_settings' && payload?.get_settings) {
+              settingsVal = payload.get_settings;
+              checkDone();
+            } else if (payload?.msg_type === 'get_financial_assessment' && payload?.get_financial_assessment) {
+              assessmentVal = payload.get_financial_assessment;
+              checkDone();
             } else if (payload?.error) {
-              finish(null);
+              checkDone();
             }
           } catch {
-            finish(null);
+            checkDone();
           }
         };
-        tempWs.onerror = () => finish(null);
-        tempWs.onclose = () => finish(null);
+        tempWs.onerror = () => finish(statusVal || settingsVal ? { status: statusVal, settings: settingsVal, assessment: assessmentVal } : null);
+        tempWs.onclose = () => finish(statusVal || settingsVal ? { status: statusVal, settings: settingsVal, assessment: assessmentVal } : null);
       });
 
-      if (fetched) {
-        setRealAccountStatus(fetched);
+      if (fetched?.status) {
+        setRealAccountStatus(fetched.status);
         lastRealKycFetchedAtRef.current = Date.now();
       }
-      return fetched;
+      if (fetched?.settings) {
+        setRealAccountSettings(fetched.settings);
+      }
+      if (fetched?.assessment) {
+        setRealFinancialAssessment(fetched.assessment);
+      }
+      return fetched?.status || null;
     } catch {
       return null;
     } finally {
@@ -1871,7 +1925,7 @@ const useProvideDeriv = () => {
       }
       setIsRealAccountStatusLoading(false);
     }
-  }, [account, nextReqId, realAccountObj?.loginid, realAccountStatus]);
+  }, [account, nextReqId, realAccountObj?.loginid, realAccountSettings, realAccountStatus]);
 
   useEffect(() => {
     if (account?.is_virtual && realAccountObj?.loginid) {
@@ -1879,6 +1933,8 @@ const useProvideDeriv = () => {
     } else if (account?.is_virtual && !realAccountObj) {
       setRealAccountStatus(null);
       setRealKycAuthStatus(null);
+      setRealAccountSettings(null);
+      setRealFinancialAssessment(null);
       setIsRealAccountStatusLoading(false);
     }
   }, [account?.loginid, account?.is_virtual, realAccountObj?.loginid, fetchRealAccountStatus]);
@@ -1897,6 +1953,8 @@ const useProvideDeriv = () => {
     setIsAccountStatusLoading(true);
     setIsRealAccountStatusLoading(true);
     authWs.current.send(JSON.stringify({ get_account_status: 1, req_id: nextReqId() }));
+    authWs.current.send(JSON.stringify({ get_settings: 1, req_id: nextReqId() }));
+    authWs.current.send(JSON.stringify({ get_financial_assessment: 1, req_id: nextReqId() }));
     return true;
   }, [account?.is_virtual, fetchRealAccountStatus, nextReqId, realAccountObj?.loginid]);
 
@@ -1958,6 +2016,7 @@ const useProvideDeriv = () => {
         sendAuthRpc({ get_account_status: 1 }, 10000),
         sendAuthRpc({ kyc_auth_status: 1 }, 10000),
         sendAuthRpc({ get_settings: 1 }, 10000),
+        sendAuthRpc({ get_financial_assessment: 1 }, 10000),
       ];
       if (residenceList.length === 0) {
         tasks.push(sendAuthRpc({ residence_list: 1 }, 10000));
@@ -1967,7 +2026,8 @@ const useProvideDeriv = () => {
       const statusRes = results[0];
       const kycRes = results[1];
       const settingsRes = results[2];
-      const resListRes = results[3];
+      const assessmentRes = results[3];
+      const resListRes = results[4];
 
       if (statusRes.status === 'fulfilled' && statusRes.value?.get_account_status) {
         setAccountStatus(statusRes.value.get_account_status);
@@ -1980,6 +2040,11 @@ const useProvideDeriv = () => {
       }
       if (settingsRes.status === 'fulfilled' && settingsRes.value?.get_settings) {
         setAccountSettings(settingsRes.value.get_settings);
+        setRealAccountSettings(settingsRes.value.get_settings);
+      }
+      if (assessmentRes.status === 'fulfilled' && assessmentRes.value?.get_financial_assessment) {
+        setFinancialAssessment(assessmentRes.value.get_financial_assessment);
+        setRealFinancialAssessment(assessmentRes.value.get_financial_assessment);
       }
       if (resListRes && resListRes.status === 'fulfilled' && Array.isArray(resListRes.value?.residence_list)) {
         setResidenceList(resListRes.value.residence_list);
@@ -2152,6 +2217,121 @@ const useProvideDeriv = () => {
     }
   }, [nextReqId, refreshKycDetails]);
 
+  const poiStatus = React.useMemo<string>(() => {
+    const effectiveStatus = account?.is_virtual ? realAccountStatus : (realAccountStatus || accountStatus);
+    const effectiveKycAuth = account?.is_virtual ? realKycAuthStatus : (realKycAuthStatus || kycAuthStatus);
+    return String(
+      effectiveKycAuth?.poi?.status ||
+      effectiveKycAuth?.identity?.status ||
+      effectiveStatus?.authentication?.identity?.status ||
+      'none'
+    ).toLowerCase();
+  }, [account?.is_virtual, accountStatus, kycAuthStatus, realAccountStatus, realKycAuthStatus]);
+
+  const poaStatus = React.useMemo<string>(() => {
+    const effectiveStatus = account?.is_virtual ? realAccountStatus : (realAccountStatus || accountStatus);
+    const effectiveKycAuth = account?.is_virtual ? realKycAuthStatus : (realKycAuthStatus || kycAuthStatus);
+    return String(
+      effectiveKycAuth?.poa?.status ||
+      effectiveKycAuth?.document?.status ||
+      effectiveStatus?.authentication?.document?.status ||
+      'none'
+    ).toLowerCase();
+  }, [account?.is_virtual, accountStatus, kycAuthStatus, realAccountStatus, realKycAuthStatus]);
+
+  const isPoiVerified = poiStatus === 'verified';
+  const isPoaVerified = poaStatus === 'verified';
+
+  const profileCompletion = React.useMemo(() => {
+    const hasReal = Boolean(realAccountObj || (account && !account.is_virtual));
+    const effectiveStatus = account?.is_virtual ? realAccountStatus : (realAccountStatus || accountStatus);
+    const effectiveSettings = account?.is_virtual ? realAccountSettings : (realAccountSettings || accountSettings);
+    const effectiveAssessment = account?.is_virtual
+      ? realFinancialAssessment
+      : (realFinancialAssessment || financialAssessment);
+
+    const statusFlags: string[] = Array.isArray(effectiveStatus?.status)
+      ? effectiveStatus.status.map((s: unknown) => String(s).toLowerCase())
+      : [];
+
+    const hasNonEmpty = (val: unknown) =>
+      val !== undefined && val !== null && String(val).trim().length > 0;
+
+    const personalDetails = Boolean(
+      hasReal &&
+        hasNonEmpty(effectiveSettings?.first_name) &&
+        hasNonEmpty(effectiveSettings?.last_name) &&
+        hasNonEmpty(effectiveSettings?.date_of_birth) &&
+        (hasNonEmpty(effectiveSettings?.phone) || hasNonEmpty(effectiveSettings?.citizen)) &&
+        !statusFlags.includes('personal_details_not_complete') &&
+        !statusFlags.includes('personal_details_required')
+    );
+
+    const homeAddress = Boolean(
+      hasReal &&
+        hasNonEmpty(effectiveSettings?.address_line_1) &&
+        hasNonEmpty(effectiveSettings?.address_city) &&
+        (hasNonEmpty(effectiveSettings?.address_postcode) ||
+          hasNonEmpty(effectiveSettings?.country) ||
+          hasNonEmpty(effectiveSettings?.country_code)) &&
+        !statusFlags.includes('address_not_complete')
+    );
+
+    const additionalInformation = Boolean(
+      hasReal &&
+        (hasNonEmpty(effectiveSettings?.account_opening_reason) ||
+          (hasNonEmpty(effectiveSettings?.citizen) && hasNonEmpty(effectiveSettings?.place_of_birth))) &&
+        !statusFlags.includes('trading_experience_not_complete') &&
+        !statusFlags.includes('additional_information_not_complete')
+    );
+
+    const taxInformation = Boolean(
+      hasReal &&
+        hasNonEmpty(effectiveSettings?.tax_residence) &&
+        hasNonEmpty(effectiveSettings?.tax_identification_number) &&
+        !statusFlags.includes('tax_information_not_complete') &&
+        !statusFlags.includes('tin_not_complete')
+    );
+
+    const hasAssessmentFields = Boolean(
+      effectiveAssessment &&
+        typeof effectiveAssessment === 'object' &&
+        Object.keys(effectiveAssessment).some(
+          (k) =>
+            !['echo_req', 'msg_type', 'req_id'].includes(k) &&
+            hasNonEmpty(effectiveAssessment[k])
+        )
+    );
+
+    const financialAssessmentDone = Boolean(
+      hasReal &&
+        hasAssessmentFields &&
+        !statusFlags.includes('financial_assessment_not_complete') &&
+        !statusFlags.includes('financial_information_not_complete')
+    );
+
+    return {
+      poi: isPoiVerified,
+      poa: isPoaVerified,
+      personalDetails,
+      homeAddress,
+      additionalInformation,
+      taxInformation,
+      financialAssessment: financialAssessmentDone,
+    };
+  }, [
+    account,
+    realAccountObj,
+    realAccountStatus,
+    accountStatus,
+    realAccountSettings,
+    accountSettings,
+    realFinancialAssessment,
+    financialAssessment,
+    isPoiVerified,
+    isPoaVerified,
+  ]);
+
   const kycState = React.useMemo<'verified' | 'pending' | 'rejected' | 'unverified' | 'loading'>(() => {
     if (!account) return 'unverified';
     if (account.is_virtual && !realAccountObj) return 'unverified';
@@ -2163,18 +2343,8 @@ const useProvideDeriv = () => {
     if (loadingNow && !effectiveStatus && !effectiveKycAuth) return 'loading';
     if (!effectiveStatus && !effectiveKycAuth) return 'unverified';
 
-    const identityStatus = String(
-      effectiveKycAuth?.poi?.status ||
-      effectiveKycAuth?.identity?.status ||
-      effectiveStatus?.authentication?.identity?.status ||
-      'none'
-    ).toLowerCase();
-    const docStatus = String(
-      effectiveKycAuth?.poa?.status ||
-      effectiveKycAuth?.document?.status ||
-      effectiveStatus?.authentication?.document?.status ||
-      'none'
-    ).toLowerCase();
+    const identityStatus = poiStatus;
+    const docStatus = poaStatus;
     const needsVerification =
       effectiveStatus?.authentication?.needs_verification === 1 ||
       effectiveStatus?.prompt_client_to_authenticate === 1;
@@ -2191,7 +2361,7 @@ const useProvideDeriv = () => {
     }
     if (identityStatus === 'pending' || docStatus === 'pending') return 'pending';
     return 'unverified';
-  }, [account, realAccountObj, realAccountStatus, realKycAuthStatus, accountStatus, kycAuthStatus, isAccountStatusLoading, isRealAccountStatusLoading]);
+  }, [account, realAccountObj, realAccountStatus, realKycAuthStatus, accountStatus, kycAuthStatus, isAccountStatusLoading, isRealAccountStatusLoading, poiStatus, poaStatus]);
 
   const createNewRealAccount = useCallback(async (currency: string = 'USD') => {
     const token = getInMemoryToken().accessToken;
@@ -2475,6 +2645,11 @@ const useProvideDeriv = () => {
     realAccountStatus,
     isAccountStatusLoading: account?.is_virtual ? isRealAccountStatusLoading : isAccountStatusLoading,
     kycState,
+    poiStatus,
+    poaStatus,
+    isPoiVerified,
+    isPoaVerified,
+    profileCompletion,
     kycAuthStatus,
     realKycAuthStatus,
     kycLinks,
@@ -2482,6 +2657,9 @@ const useProvideDeriv = () => {
     cashierLinks,
     refreshCashierLinks,
     accountSettings,
+    realAccountSettings,
+    financialAssessment,
+    realFinancialAssessment,
     residenceList,
     isKycLoading,
     kycError,

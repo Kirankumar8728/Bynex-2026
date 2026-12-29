@@ -601,17 +601,26 @@ async function startServer() {
     }
   });
 
+  app.get('/api/geo', (req, res) => {
+    const rawHeader =
+      req.headers['cf-ipcountry'] ||
+      req.headers['x-appengine-country'] ||
+      req.headers['x-vercel-ip-country'] ||
+      req.headers['x-country-code'] ||
+      req.headers['x-geo-country'] ||
+      '';
+    const countryCode = String(Array.isArray(rawHeader) ? rawHeader[0] : rawHeader)
+      .trim()
+      .toUpperCase();
+    res.json({
+      countryCode: /^[A-Z]{2}$/.test(countryCode) && countryCode !== 'XX' && countryCode !== 'T1' ? countryCode : null,
+    });
+  });
+
   // ============================================================================
-  // Withdrawals & Balances Routes
+  // Withdrawals & Balances Routes (USDT BEP20 Only)
   // ============================================================================
-  const ALLOWED_WITHDRAWAL_METHODS = new Set([
-    'binance_pay',
-    'crypto_usdt_bep20',
-    'upi',
-    'paypal',
-    'bank_india',
-    'airtm',
-  ]);
+  const ALLOWED_WITHDRAWAL_METHODS = new Set(['crypto_usdt_bep20']);
 
   const validateAndFormatWithdrawalDetails = (
     method: string,
@@ -620,19 +629,8 @@ async function startServer() {
   ): { ok: true; details: string } | { ok: false; error: string } => {
     const clean = (v: unknown, maxLen = 120) =>
       typeof v === 'string' ? v.replace(/[\r\n<>]/g, ' ').trim().slice(0, maxLen) : '';
-    const holderName = clean(rawFields.name, 80);
 
     switch (method) {
-      case 'binance_pay': {
-        const payId = clean(rawFields.binancePayId || fallbackDetails, 100);
-        if (payId.length < 4) {
-          return { ok: false, error: 'Enter a valid Binance Pay ID, UID, or Binance email.' };
-        }
-        return {
-          ok: true,
-          details: `Binance Pay ID: ${payId}${holderName ? ` | Name: ${holderName}` : ''}`,
-        };
-      }
       case 'crypto_usdt_bep20': {
         const addr = clean(rawFields.bep20Address || fallbackDetails, 80);
         if (!/^0x[a-fA-F0-9]{40}$/.test(addr)) {
@@ -643,59 +641,8 @@ async function startServer() {
           details: `USDT (BEP20): ${addr}`,
         };
       }
-      case 'upi': {
-        const upiId = clean(rawFields.upiId || fallbackDetails, 96);
-        if (!/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,32}$/.test(upiId)) {
-          return { ok: false, error: 'Enter a valid UPI ID (e.g. name@okaxis or 9876543210@ybl).' };
-        }
-        return {
-          ok: true,
-          details: `UPI ID: ${upiId}${holderName ? ` | Name: ${holderName}` : ''}`,
-        };
-      }
-      case 'paypal': {
-        const email = clean(rawFields.paypalEmail || fallbackDetails, 120);
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-          return { ok: false, error: 'Enter a valid PayPal email address.' };
-        }
-        return {
-          ok: true,
-          details: `PayPal: ${email}${holderName ? ` | Name: ${holderName}` : ''}`,
-        };
-      }
-      case 'bank_india': {
-        const bankName = clean(rawFields.bankName, 80);
-        const bankAcc = clean(rawFields.bankAcc, 32).replace(/\s+/g, '');
-        const bankIfsc = clean(rawFields.bankIfsc, 16).toUpperCase();
-        const acctName = clean(rawFields.bankHolder || holderName, 80);
-        if (!acctName || acctName.length < 2) {
-          return { ok: false, error: 'Enter the Bank Account Holder Name.' };
-        }
-        if (!/^[a-zA-Z0-9]{6,24}$/.test(bankAcc)) {
-          return { ok: false, error: 'Enter a valid Indian Bank Account Number (6–24 characters).' };
-        }
-        if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(bankIfsc)) {
-          return { ok: false, error: 'Enter a valid 11-character Indian IFSC Code (e.g. HDFC0001234).' };
-        }
-        return {
-          ok: true,
-          details: `${bankName ? `${bankName} | ` : ''}A/C: ${bankAcc} | IFSC: ${bankIfsc} | Name: ${acctName}`,
-        };
-      }
-      case 'airtm': {
-        const airtmAccount = clean(rawFields.airtmAccount || fallbackDetails, 120);
-        const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(airtmAccount);
-        const isHandle = /^@?[a-zA-Z0-9._-]{3,40}$/.test(airtmAccount);
-        if (!isEmail && !isHandle) {
-          return { ok: false, error: 'Enter a valid Airtm registered email or @username.' };
-        }
-        return {
-          ok: true,
-          details: `Airtm: ${airtmAccount}${holderName ? ` | Name: ${holderName}` : ''}`,
-        };
-      }
       default:
-        return { ok: false, error: 'Unsupported withdrawal method.' };
+        return { ok: false, error: 'Unsupported withdrawal method. Only USDT (BEP20) is available.' };
     }
   };
 
@@ -1821,32 +1768,54 @@ async function startServer() {
   });
 
   // ============================================================================
-  // Configurable KYC Verification Links (POI & POA)
+  // Configurable KYC & Profile Links (POI, POA, Profile & Help Centre)
   // ============================================================================
   const getDefaultKycLinks = () => ({
-    poiUrl: (process.env.VITE_POI_KYC_URL || process.env.POI_KYC_URL || '').trim() || 'https://app.deriv.com/account/proof-of-identity',
-    poaUrl: (process.env.VITE_POA_KYC_URL || process.env.POA_KYC_URL || '').trim() || 'https://app.deriv.com/account/proof-of-address',
+    poiUrl: (process.env.POI_KYC_URL || '').trim() || 'https://home.deriv.com/dashboard/profile/kyc/poi',
+    poaUrl: (process.env.POA_KYC_URL || '').trim() || 'https://home.deriv.com/dashboard/profile/kyc/poa',
+    personalDetailsUrl:
+      (process.env.PROFILE_PERSONAL_DETAILS_URL || '').trim() ||
+      'https://home.deriv.com/dashboard/profile/personal-details',
+    homeAddressUrl:
+      (process.env.HOME_ADDRESS_URL || '').trim() ||
+      'https://home.deriv.com/dashboard/profile/home-address',
+    additionalInformationUrl:
+      (process.env.ADDITIONAL_INFORMATION_URL || '').trim() ||
+      'https://home.deriv.com/dashboard/profile/additional-information',
+    taxInformationUrl:
+      (process.env.TAX_INFORMATION_URL || '').trim() ||
+      'https://home.deriv.com/dashboard/profile/tax-information',
+    financialAssessmentUrl:
+      (process.env.FINANCIAL_ASSESSMENT || '').trim() ||
+      'https://home.deriv.com/dashboard/profile/financial-assessment',
+    helpCentreUrl:
+      (process.env.HELP_CENTRE || '').trim() ||
+      'https://deriv.com/help-centre',
   });
 
   app.get("/api/kyc-links", async (_req: express.Request, res: express.Response) => {
+    const defaults = getDefaultKycLinks();
     try {
       const stored = await db.getKycLinks();
-      const defaults = getDefaultKycLinks();
       const poiUrl = validateSafeNavigationUrl(stored?.poiUrl) || defaults.poiUrl;
       const poaUrl = validateSafeNavigationUrl(stored?.poaUrl) || defaults.poaUrl;
       res.json({
         success: true,
         poiUrl,
         poaUrl,
+        personalDetailsUrl: validateSafeNavigationUrl(defaults.personalDetailsUrl) || 'https://home.deriv.com/dashboard/profile/personal-details',
+        homeAddressUrl: validateSafeNavigationUrl(defaults.homeAddressUrl) || 'https://home.deriv.com/dashboard/profile/home-address',
+        additionalInformationUrl: validateSafeNavigationUrl(defaults.additionalInformationUrl) || 'https://home.deriv.com/dashboard/profile/additional-information',
+        taxInformationUrl: validateSafeNavigationUrl(defaults.taxInformationUrl) || 'https://home.deriv.com/dashboard/profile/tax-information',
+        financialAssessmentUrl: validateSafeNavigationUrl(defaults.financialAssessmentUrl) || 'https://home.deriv.com/dashboard/profile/financial-assessment',
+        helpCentreUrl: validateSafeNavigationUrl(defaults.helpCentreUrl) || 'https://deriv.com/help-centre',
         updatedAt: stored?.updatedAt || null,
         updatedBy: stored?.updatedBy || null,
       });
-    } catch (err: unknown) {
-      const defaults = getDefaultKycLinks();
+    } catch {
       res.json({
         success: true,
-        poiUrl: defaults.poiUrl,
-        poaUrl: defaults.poaUrl,
+        ...defaults,
         updatedAt: null,
         updatedBy: null,
       });

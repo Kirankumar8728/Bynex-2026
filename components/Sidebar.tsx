@@ -17,6 +17,8 @@ import {
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 
+import { AppTranslations, TRANSLATIONS } from '../src/i18n/translations';
+
 interface SidebarProps {
   currentView: AppView;
   onViewChange: (view: AppView) => void;
@@ -26,6 +28,7 @@ interface SidebarProps {
   onThemeToggle: () => void;
   username?: string;
   openPositionsCount?: number;
+  labels?: AppTranslations;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -36,7 +39,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   theme,
   onThemeToggle,
   username = 'Trader',
-  openPositionsCount = 0
+  openPositionsCount = 0,
+  labels = TRANSLATIONS.en,
 }) => {
   const [isCollapsed, setIsCollapsed] = useState(() => {
     if (typeof window !== 'undefined') {
@@ -51,11 +55,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }, [isCollapsed]);
 
   const menuItems = [
-    { id: AppView.TRADE, label: 'Trade', icon: <TrendingUp className="w-5 h-5" /> },
-    { id: AppView.HISTORY, label: 'History', icon: <History className="w-5 h-5" /> },
-    { id: AppView.CASHIER, label: 'Cashier', icon: <Wallet className="w-5 h-5" /> },
-    { id: AppView.REFER, label: 'Refer', icon: <Users className="w-5 h-5" /> },
-    { id: AppView.PROFILE, label: 'Profile', icon: <User className="w-5 h-5" /> },
+    { id: AppView.TRADE, label: labels.navTrade, icon: <TrendingUp className="w-5 h-5" /> },
+    { id: AppView.HISTORY, label: labels.navHistory, icon: <History className="w-5 h-5" /> },
+    { id: AppView.CASHIER, label: labels.navCashier, icon: <Wallet className="w-5 h-5" /> },
+    { id: AppView.REFER, label: labels.navRefer, icon: <Users className="w-5 h-5" /> },
+    { id: AppView.PROFILE, label: labels.navProfile, icon: <User className="w-5 h-5" /> },
   ];
 
   return (
@@ -192,12 +196,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {theme === 'dark' ? <Sun className="w-5 h-5 text-yellow-500 animate-pulse" /> : <Moon className="w-5 h-5 text-indigo-400" />}
           {!isCollapsed && (
             <span className="text-xs font-medium uppercase tracking-wide">
-              {theme === 'dark' ? 'Light Theme' : 'Dark Theme'}
+              {theme === 'dark' ? labels.lightTheme : labels.darkTheme}
             </span>
           )}
           {isCollapsed && (
             <div className="absolute left-16 px-2.5 py-1.5 bg-black rounded-lg text-[10px] font-bold uppercase text-white opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-200 whitespace-nowrap translate-x-2 group-hover:translate-x-0 border border-white/5 shadow-2xl z-50">
-              {theme === 'dark' ? 'Light Mode' : 'Dark Mode'}
+              {theme === 'dark' ? labels.lightTheme : labels.darkTheme}
             </div>
           )}
         </button>
@@ -223,12 +227,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <LogOut className="w-5 h-5 shrink-0" />
               {!isCollapsed && (
                 <span className="text-xs font-bold uppercase tracking-wider">
-                  Log Out
+                  {labels.logout}
                 </span>
               )}
               {isCollapsed && (
                 <div className="absolute left-16 px-2.5 py-1.5 bg-black rounded-lg text-[10px] font-bold uppercase text-white opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-200 whitespace-nowrap translate-x-2 group-hover:translate-x-0 border border-white/5 shadow-2xl z-50">
-                  Log Out
+                  {labels.logout}
                 </div>
               )}
             </button>

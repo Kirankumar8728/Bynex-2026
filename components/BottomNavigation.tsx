@@ -3,42 +3,51 @@ import { AppView } from '../types';
 import { LineChart, History, Wallet, Users, User } from 'lucide-react';
 import { motion } from 'framer-motion';
 
+import { AppTranslations, TRANSLATIONS } from '../src/i18n/translations';
+
 interface BottomNavigationProps {
   currentView: AppView;
   onViewChange: (view: AppView) => void;
   openPositionsCount?: number;
+  labels?: AppTranslations;
 }
 
 export const BottomNavigation: React.FC<BottomNavigationProps> = ({
   currentView,
   onViewChange,
   openPositionsCount = 0,
+  labels = TRANSLATIONS.en,
 }) => {
   const navItems = [
     {
       id: AppView.TRADE,
-      label: 'Trade',
+      key: 'trade',
+      label: labels.navTrade,
       icon: <LineChart className="w-5 h-5" />,
     },
     {
       id: AppView.HISTORY,
-      label: 'History',
+      key: 'history',
+      label: labels.navHistory,
       icon: <History className="w-5 h-5" />,
       badge: openPositionsCount > 0 ? openPositionsCount : undefined,
     },
     {
       id: AppView.CASHIER,
-      label: 'Cashier',
+      key: 'cashier',
+      label: labels.navCashier,
       icon: <Wallet className="w-5 h-5" />,
     },
     {
       id: AppView.REFER,
-      label: 'Refer',
+      key: 'refer',
+      label: labels.navRefer,
       icon: <Users className="w-5 h-5" />,
     },
     {
       id: AppView.PROFILE,
-      label: 'Profile',
+      key: 'profile',
+      label: labels.navProfile,
       icon: <User className="w-5 h-5" />,
     },
   ];
@@ -62,7 +71,7 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({
             title={isHistory ? `${item.label} (${activeLabel})` : item.label}
             aria-label={isHistory ? `${item.label}, ${activeLabel}` : item.label}
             className="flex-1 flex flex-col items-center justify-center gap-1.5 h-full relative text-gray-500 hover:text-white transition-all active:scale-95 group"
-            id={`nav-tab-${item.label.toLowerCase()}`}
+            id={`nav-tab-${item.key}`}
           >
             {/* Active Indicator Background Ripple */}
             {isActive && (

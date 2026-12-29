@@ -56,10 +56,49 @@ export const buildScopeWithPayment = (baseScope: string = OAUTH_SCOPE): string =
   return buildFullPermissionScope(baseScope);
 };
 
+export interface ProfileLinksConfig {
+  poiUrl: string;
+  poaUrl: string;
+  personalDetailsUrl: string;
+  homeAddressUrl: string;
+  additionalInformationUrl: string;
+  taxInformationUrl: string;
+  financialAssessmentUrl: string;
+  helpCentreUrl: string;
+}
+
+declare const __PROFILE_ENV_LINKS__: Partial<ProfileLinksConfig> | undefined;
+
+const ENV_PROFILE_LINKS: Partial<ProfileLinksConfig> =
+  typeof __PROFILE_ENV_LINKS__ !== 'undefined' && __PROFILE_ENV_LINKS__ ? __PROFILE_ENV_LINKS__ : {};
+
 export const DEFAULT_POI_KYC_URL =
-  (import.meta.env.VITE_POI_KYC_URL || '').trim() || 'https://app.deriv.com/account/proof-of-identity';
+  (ENV_PROFILE_LINKS.poiUrl || '').trim() || 'https://home.deriv.com/dashboard/profile/kyc/poi';
 export const DEFAULT_POA_KYC_URL =
-  (import.meta.env.VITE_POA_KYC_URL || '').trim() || 'https://app.deriv.com/account/proof-of-address';
+  (ENV_PROFILE_LINKS.poaUrl || '').trim() || 'https://home.deriv.com/dashboard/profile/kyc/poa';
+
+export const DEFAULT_PROFILE_LINKS: ProfileLinksConfig = {
+  poiUrl: DEFAULT_POI_KYC_URL,
+  poaUrl: DEFAULT_POA_KYC_URL,
+  personalDetailsUrl:
+    (ENV_PROFILE_LINKS.personalDetailsUrl || '').trim() ||
+    'https://home.deriv.com/dashboard/profile/personal-details',
+  homeAddressUrl:
+    (ENV_PROFILE_LINKS.homeAddressUrl || '').trim() ||
+    'https://home.deriv.com/dashboard/profile/home-address',
+  additionalInformationUrl:
+    (ENV_PROFILE_LINKS.additionalInformationUrl || '').trim() ||
+    'https://home.deriv.com/dashboard/profile/additional-information',
+  taxInformationUrl:
+    (ENV_PROFILE_LINKS.taxInformationUrl || '').trim() ||
+    'https://home.deriv.com/dashboard/profile/tax-information',
+  financialAssessmentUrl:
+    (ENV_PROFILE_LINKS.financialAssessmentUrl || '').trim() ||
+    'https://home.deriv.com/dashboard/profile/financial-assessment',
+  helpCentreUrl:
+    (ENV_PROFILE_LINKS.helpCentreUrl || '').trim() ||
+    'https://deriv.com/help-centre',
+};
 
 export interface CashierRedirectLinks {
   depositUsdUrl: string;

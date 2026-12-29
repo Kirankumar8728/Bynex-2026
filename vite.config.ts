@@ -21,7 +21,33 @@ export default defineConfig(({ mode }) => {
     DEFAULT_DERIV_SITE_VERIFY
   ).trim();
 
+  const profileEnvLinks = {
+    poiUrl: (env.POI_KYC_URL || '').trim() || 'https://home.deriv.com/dashboard/profile/kyc/poi',
+    poaUrl: (env.POA_KYC_URL || '').trim() || 'https://home.deriv.com/dashboard/profile/kyc/poa',
+    personalDetailsUrl:
+      (env.PROFILE_PERSONAL_DETAILS_URL || '').trim() ||
+      'https://home.deriv.com/dashboard/profile/personal-details',
+    homeAddressUrl:
+      (env.HOME_ADDRESS_URL || '').trim() ||
+      'https://home.deriv.com/dashboard/profile/home-address',
+    additionalInformationUrl:
+      (env.ADDITIONAL_INFORMATION_URL || '').trim() ||
+      'https://home.deriv.com/dashboard/profile/additional-information',
+    taxInformationUrl:
+      (env.TAX_INFORMATION_URL || '').trim() ||
+      'https://home.deriv.com/dashboard/profile/tax-information',
+    financialAssessmentUrl:
+      (env.FINANCIAL_ASSESSMENT || '').trim() ||
+      'https://home.deriv.com/dashboard/profile/financial-assessment',
+    helpCentreUrl:
+      (env.HELP_CENTRE || '').trim() ||
+      'https://deriv.com/help-centre',
+  };
+
   return {
+    define: {
+      __PROFILE_ENV_LINKS__: JSON.stringify(profileEnvLinks),
+    },
     plugins: [
       react(),
       tailwindcss(),
