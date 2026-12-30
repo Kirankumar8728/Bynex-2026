@@ -2509,122 +2509,7 @@ const App: React.FC = () => {
                   </div>
                 )}
 
-                {/* Live Deriv Real KYC Verification Status Card (Always shows Real KYC even in Demo mode) */}
-                <div className="p-5 bg-[#141922] rounded-3xl border border-white/10 space-y-3 shadow-lg">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-xs font-black uppercase text-gray-400 tracking-wider flex items-center gap-2">
-                      <Lock className="w-4 h-4 text-blue-400" />
-                      <span>Real Account KYC Status</span>
-                      {account.is_virtual && (
-                        <span className="text-[9px] font-bold px-2 py-0.5 rounded bg-yellow-500/15 text-yellow-300 border border-yellow-500/30">
-                          Viewing From Demo
-                        </span>
-                      )}
-                    </h3>
-                    <span className={`px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider ${
-                      kycState === 'verified'
-                        ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                        : kycState === 'rejected'
-                        ? 'bg-red-500/20 text-red-400 border border-red-500/30'
-                        : kycState === 'pending'
-                        ? 'bg-blue-500/20 text-blue-300 border border-blue-500/30'
-                        : 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
-                    }`}>
-                      {kycState === 'verified'
-                        ? 'Verified'
-                        : kycState === 'pending'
-                        ? 'Pending Review'
-                        : kycState === 'rejected'
-                        ? 'Rejected'
-                        : kycState === 'loading'
-                        ? 'Checking...'
-                        : 'Complete KYC'}
-                    </span>
-                  </div>
-
-                  <div className="p-4 bg-white/5 rounded-2xl border border-white/5 space-y-3">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div>
-                        <p className="text-[10px] font-black text-gray-400 uppercase">
-                          Proof of Identity &amp; Address ({realAccount ? realAccount.loginid : 'Real Account'})
-                        </p>
-                        <p className={`text-sm font-black mt-0.5 ${
-                          kycState === 'verified'
-                            ? 'text-emerald-400'
-                            : kycState === 'rejected'
-                            ? 'text-red-400'
-                            : 'text-amber-400'
-                        }`}>
-                          {kycState === 'verified'
-                            ? 'Verified'
-                            : kycState === 'pending'
-                            ? 'Pending Verification Review'
-                            : kycState === 'rejected'
-                            ? 'Verification Rejected — Resubmit Required'
-                            : kycState === 'loading'
-                            ? 'Checking Real Account KYC...'
-                            : 'Complete KYC'}
-                        </p>
-                        <p className="text-[10px] text-gray-400 mt-1">
-                          {!realAccount
-                            ? 'No Real account created yet. Create a Real USD account and verify on Deriv to unlock live deposits & withdrawals.'
-                            : isKycVerified
-                            ? 'Deriv has verified your Real account identity. Full cashier deposits, P2P, and withdrawals are unlocked.'
-                            : 'Checked live against your Real Deriv account. Complete verification directly on Deriv’s official website, then re-check status.'}
-                        </p>
-                      </div>
-
-                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
-                        {!isKycVerified && (!isPoiVerified || !isPoaVerified) && (
-                          <button
-                            type="button"
-                            onClick={() => setShowInAppKycModal(true)}
-                            className="px-4 py-2.5 bg-red-600 hover:bg-red-500 rounded-xl text-xs font-black uppercase tracking-wider text-white transition-colors shadow-lg shadow-red-600/20 text-center"
-                          >
-                            Complete KYC
-                          </button>
-                        )}
-                        <button
-                          onClick={() => void refreshAccountStatus()}
-                          disabled={isAccountStatusLoading}
-                          className="px-3 py-2.5 bg-white/5 hover:bg-white/10 disabled:opacity-50 border border-white/10 rounded-xl text-[10px] font-black uppercase tracking-wider text-gray-200 transition-colors flex items-center justify-center gap-1.5"
-                        >
-                          <RefreshCw className={`w-3.5 h-3.5 ${isAccountStatusLoading ? 'animate-spin' : ''}`} />
-                          <span>Re-check KYC Status</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {!isKycVerified && (!isPoiVerified || !isPoaVerified) && (
-                      <div className={`grid gap-2 pt-2 border-t border-white/5 ${!isPoiVerified && !isPoaVerified ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
-                        {!isPoiVerified && (
-                          <a
-                            href={kycLinks.poiUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="py-2 px-3 rounded-xl bg-red-600/15 hover:bg-red-600/25 border border-red-500/30 text-red-200 text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors"
-                          >
-                            <span>Verify Identity (POI) on Deriv</span>
-                            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                          </a>
-                        )}
-                        {!isPoaVerified && (
-                          <a
-                            href={kycLinks.poaUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="py-2 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-gray-200 text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors"
-                          >
-                            <span>Verify Address (POA) on Deriv</span>
-                            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                          </a>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Deriv Profile & Verification Checklist (Titles & Complete Actions Only) */}
+                {/* Profile & Verification Checklist (Titles & Complete Actions Only) */}
                 <div className="p-5 bg-[#141922] rounded-3xl border border-white/10 space-y-3.5 shadow-lg">
                   <div>
                     <h3 className="text-xs font-black uppercase text-white tracking-wider flex items-center gap-2">
@@ -3944,27 +3829,30 @@ const App: React.FC = () => {
                           <ExternalLink className="w-3.5 h-3.5" />
                         </a>
                       </div>
-                    ) : !isKycVerified ? (
-                      <div className="grid grid-cols-2 gap-2 pt-1">
+                    ) : (
+                      <div className="space-y-2 pt-1">
                         <button
                           type="button"
                           onClick={() => {
                             setShowAccountMenu(false);
-                            setShowInAppKycModal(true);
+                            setCurrentView(AppView.PROFILE);
                           }}
-                          className="py-3 bg-amber-500/20 border border-amber-500/40 text-amber-300 rounded-2xl font-black text-[10px] uppercase text-center hover:bg-amber-500/30 transition-colors"
+                          className="w-full py-3 bg-amber-500/20 border border-amber-500/40 text-amber-300 rounded-2xl font-black text-xs uppercase text-center hover:bg-amber-500/30 transition-colors"
                         >
                           Complete KYC
                         </button>
                         <button
-                          onClick={() => void refreshAccountStatus()}
-                          disabled={isAccountStatusLoading}
-                          className="py-3 bg-white/5 border border-white/10 text-gray-200 rounded-2xl font-black text-[10px] uppercase"
+                          type="button"
+                          onClick={() => {
+                            setShowAccountMenu(false);
+                            setCurrentView(AppView.CASHIER);
+                          }}
+                          className="w-full py-3 bg-emerald-500 hover:bg-emerald-400 text-black rounded-2xl font-black text-xs uppercase text-center transition-colors"
                         >
-                          {isAccountStatusLoading ? 'Checking...' : 'Re-check KYC'}
+                          Add Funds
                         </button>
                       </div>
-                    ) : null}
+                    )}
                   </div>
                 )}
 
@@ -4331,27 +4219,30 @@ const App: React.FC = () => {
                             {isCreatingRealAccount ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
                             <span>{isCreatingRealAccount ? 'Creating Real Account...' : 'Create Real Account ($ USD)'}</span>
                           </button>
-                        ) : !isKycVerified ? (
-                          <div className="grid grid-cols-2 gap-2 mt-2">
+                        ) : (
+                          <div className="space-y-2 mt-2">
                             <button
                               type="button"
                               onClick={() => {
                                 setShowAccountMenu(false);
-                                setShowInAppKycModal(true);
+                                setCurrentView(AppView.PROFILE);
                               }}
-                              className="p-2.5 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-black uppercase text-center hover:bg-amber-500/30 transition-colors"
+                              className="w-full p-2.5 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-300 text-xs font-black uppercase text-center hover:bg-amber-500/30 transition-colors"
                             >
                               Complete KYC
                             </button>
                             <button
-                              onClick={() => void refreshAccountStatus()}
-                              disabled={isAccountStatusLoading}
-                              className="p-2.5 rounded-xl bg-white/5 border border-white/10 text-gray-200 text-[10px] font-black uppercase"
+                              type="button"
+                              onClick={() => {
+                                setShowAccountMenu(false);
+                                setCurrentView(AppView.CASHIER);
+                              }}
+                              className="w-full p-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black uppercase text-center transition-colors"
                             >
-                              {isAccountStatusLoading ? 'Checking...' : 'Re-check KYC'}
+                              Add Funds
                             </button>
                           </div>
-                        ) : null}
+                        )}
                         <a 
                             href="https://home.deriv.com/dashboard"
                             target="_blank"
